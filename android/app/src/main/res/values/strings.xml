@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Family Monitor</string>
+    <string name="a11y_desc">Lets your parent see the WhatsApp messages shown on your screen. It reads only WhatsApp, and never what you type or your other apps.</string>
 </resources>

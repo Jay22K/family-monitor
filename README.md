@@ -74,23 +74,20 @@ The dashboard warns you if any of these is switched off later.
 - **Your child can remove the app or switch off access.** The dashboard then shows the phone as offline or shows a warning.
 - **Google's rules for apps from unregistered developers** are due to spread worldwide in 2027. Installing over USB stays possible.
 
-## Seeing his full WhatsApp chats (both sides)
+## Seeing his WhatsApp chats (both sides)
 
-The dashboard's **Chats** tab shows only the messages that arrive as notifications. To read whole conversations, including his own replies and history, use WhatsApp's own **Companion Mode** to link his WhatsApp onto a spare phone or tablet that you keep. This is a built-in WhatsApp feature, his chats stay end-to-end encrypted, and it is reliable.
+The dashboard's **Chats** tab shows WhatsApp messages from notifications (incoming only). To also capture his own replies and the full conversation as it appears, turn on on-screen chat reading:
 
-1. Get a spare Android phone or tablet (or an old one). Install WhatsApp on it but do **not** enter a phone number.
-2. On that spare device, tap **Agree and continue**, then the three-dot menu > **Link as companion device**. A QR code appears.
-3. On your child's phone, open WhatsApp > three-dot menu > **Linked devices** > **Link a device**, and scan that QR code.
-4. His recent chats sync to your spare device within a few minutes, and new messages appear there live. Keep that device for yourself.
+1. Install the app and open it.
+2. Under **Setup**, tap **Read WhatsApp chats on screen**. Android's Accessibility settings open.
+3. Find **Family Monitor**, turn it on, and confirm.
 
-Good to know:
-- His recent history and all new messages sync; very old history may not. His own phone always has the full history.
-- His chats stay end-to-end encrypted the whole time.
-- He can see the linked device under WhatsApp > Linked devices and remove it, and you will see it there too.
-- The link logs out if his phone has no WhatsApp use for 14 days.
-- If you delete a message on the linked device, it deletes for everyone. Just read, don't delete.
+After that, whenever a WhatsApp chat is open on his phone, the messages on screen (both sides) are sent to your Chats tab. You grant this once; he is not asked again.
 
-**For a child under 13:** WhatsApp also offers **parent-managed accounts**, where you approve his contacts and groups and review requests from unknown numbers. But a parent-managed account **cannot** read his messages and **cannot** use linked devices, so it is a different trade-off: control over who contacts him, rather than seeing his chats. You can use one or the other, not both.
+Limits to know:
+- It captures messages only while a chat is open and on his screen. Background messages he never opens, old history he does not scroll to, photos and voice notes are not captured.
+- **Google Play Protect in India may block this.** It inspects sideloaded apps for accessibility access, so the toggle may be greyed out or the app flagged. If so, install over USB (see section 3) and, in Settings > Apps > Family Monitor, allow restricted settings.
+- WhatsApp changes its app often, which can stop the reading until the app is updated.
 
 ## Data and security
 

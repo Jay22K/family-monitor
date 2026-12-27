@@ -29,6 +29,16 @@ final class Phone {
         return mode == AppOpsManager.MODE_ALLOWED;
     }
 
+    static boolean canReadChats(Context c) {
+        String flat = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        if (flat == null || flat.isEmpty()) return false;
+        String me = c.getPackageName() + "/" + ChatReaderService.class.getName();
+        for (String s : flat.split(":")) {
+            if (s.equalsIgnoreCase(me)) return true;
+        }
+        return false;
+    }
+
     static boolean canShowNotices(Context c) {
         return c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 && c.getSystemService(NotificationManager.class).areNotificationsEnabled();
@@ -68,7 +78,8 @@ final class Phone {
                 .put("callAccess", CallsAndSms.canReadCalls(c))
                 .put("showNotices", canShowNotices(c))
                 .put("batteryUnrestricted", isBatteryUnrestricted(c))
-                .put("silentReady", canSilentCapture(c));
+                .put("silentReady", canSilentCapture(c))
+                .put("chatAccess", canReadChats(c));
     }
 
     static String appName(Context c, String pkg) {

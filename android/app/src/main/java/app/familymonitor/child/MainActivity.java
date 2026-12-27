@@ -145,6 +145,12 @@ public final class MainActivity extends Activity {
         Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self);
         step(sms, "SMS", askFor(info, Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS));
         step(calls, "Call log", askFor(info, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS));
+        step(Phone.canReadChats(this), "Read WhatsApp chats on screen", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            }
+        });
         if (!reader || !usage || !sms || !calls) {
             box.addView(Ui.text(this, "If Android says a setting is restricted: open App info below, tap the three dots at the top right, choose “Allow restricted settings”, then try again.", 14, false));
             box.addView(Ui.button(this, "Open App info", new View.OnClickListener() {
@@ -198,7 +204,10 @@ public final class MainActivity extends Activity {
                 + "•  Your SMS messages, sent and received\n"
                 + "•  Your call history: who, when and how long\n"
                 + "•  Your screen, after you allow it once", 16, false));
-        box.addView(Ui.text(this, "This app does not open your WhatsApp or other chats, listen to calls, or read what you type.", 16, false));
+        if (Phone.canReadChats(this)) {
+            box.addView(Ui.text(this, "•  Your WhatsApp messages that are shown on your screen", 16, false));
+        }
+        box.addView(Ui.text(this, "This app does not listen to calls or read what you type.", 16, false));
     }
 
     private void step(boolean done, String name, View.OnClickListener onClick) {
