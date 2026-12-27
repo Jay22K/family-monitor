@@ -1,0 +1,17 @@
+# For a small internet server with a domain name. Caddy gets and renews the HTTPS certificate.
+#   DOMAIN=family.example.com docker compose up -d --build
+#   docker compose logs monitor      (shows the first-time setup code)
+services:
+  monitor:
+    build: ./server
+    restart: unless-stopped
+    volumes: ["monitor-data:/data"]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:?Set DOMAIN to your domain name} --to monitor:8080
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy-data:/data"]
+volumes:
+  monitor-data:
+  caddy-data:

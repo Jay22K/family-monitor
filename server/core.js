@@ -1,0 +1,497 @@
+'use strict';
+/*
+ * The whole application, independent of where it runs. server.js runs it on a normal computer,
+ * cloudflare/worker.js runs it on Cloudflare. Each supplies a database, a place for screenshots,
+ * and its environment settings.
+ */
+const crypto = require('node:crypto');
+const net = require('node:net');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT, salt TEXT, hash TEXT);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER);
+CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY CHECK (id = 1), token_hash TEXT, model TEXT,
+  paired_at INTEGER, last_seen INTEGER, status TEXT);
+CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, pkg TEXT, app TEXT, title TEXT, text TEXT,
+  messaging INTEGER, posted_at INTEGER);
+CREATE INDEX IF NOT EXISTS n_time ON notifications (posted_at);
+CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, pkg TEXT, app TEXT, messaging INTEGER,
+  start_at INTEGER, end_at INTEGER);
+CREATE INDEX IF NOT EXISTS u_time ON usage (start_at);
+CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, taken_at INTEGER);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+`;
+
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const token = () => crypto.randomBytes(32).toString('base64url');
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
+const code = (n) => Array.from({ length: n }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
+const cleanCode = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const safeEq = (a, b) => { const x = Buffer.from(sha(a)), y = Buffer.from(sha(b)); return crypto.timingSafeEqual(x, y); };
+const scrypt = (pw, salt) => new Promise((ok, no) =>
+  crypto.scrypt(pw, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (e, k) => (e ? no(e) : ok(k.toString('hex')))));
+
+
+const HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+};
+const HEADERS_FOR_PAGES = { ...HEADERS, 'Cache-Control': 'no-cache' };
+function isPrivateIp(ip) {
+  ip = String(ip || '').replace(/^::ffff:/, '');
+  return ip === '::1' || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|f[cd])/i.test(ip);
+}
+
+function createApp({ db, shots, env, lanAddresses }) {
+  const RETENTION_DAYS = Math.max(1, Number(env.RETENTION_DAYS || 90) || 90);
+  const POLL_MS = Number(env.POLL_MS || 45000);       // how long a phone request is held open
+  const OFFLINE_MS = POLL_MS + 25000;                 // no contact for this long means offline
+  const REQUEST_MS = Number(env.REQUEST_MS || 120000); // child has this long to answer
+  const STALL_MS = Number(env.STALL_MS || 45000);     // no picture from the phone
+  const NOVIEW_MS = Number(env.NOVIEW_MS || 60000);   // nobody is watching
+  const MAX_SHARE_MS = 30 * 60000;
+  const SESSION_MS = 7 * 86400000;
+
+  db.exec(SCHEMA);
+  const sql = {};
+  const q = (s) => (sql[s] ||= db.prepare(s));
+
+  class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+  const hasParent = () => !!q('SELECT 1 FROM parent').get();
+  let setupCode = hasParent() ? null : cleanCode(env.SETUP_CODE) || code(10);
+
+  // ---------- rate limits (memory only) ----------
+  const hits = new Map();
+  function limit(key, max, windowMs) {
+    const now = Date.now();
+    const list = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    if (list.length >= max) throw new HttpError(429, 'Too many attempts. Wait 15 minutes and try again.');
+    list.push(now);
+    hits.set(key, list);
+  }
+  function clientIp(req) {
+    // Set only where the host itself fills this header in, as Render does.
+    const trusted = env.CLIENT_IP_HEADER && req.headers[env.CLIENT_IP_HEADER];
+    if (trusted) return String(trusted);
+    const peer = req.socket.remoteAddress;
+    // Only a proxy on this machine or network may tell us the real address.
+    const fwd = isPrivateIp(peer) && req.headers['x-forwarded-for'];
+    return fwd ? String(fwd).split(',').pop().trim() : peer;
+  }
+  function guard(req, name) {
+    limit(name + ':' + clientIp(req), 10, 15 * 60000);
+    limit(name + ':all', 100, 15 * 60000);
+  }
+  function isPrivateHost(req) {
+    const host = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+    return host === 'localhost' || (net.isIP(host) > 0 && isPrivateIp(host));
+  }
+
+  // ---------- live state ----------
+  // Kept in the database, so a code still works if the server restarts in between.
+  const getPairing = () => { const r = q("SELECT value FROM meta WHERE key = 'pairing'").get(); return r ? JSON.parse(r.value) : null; };
+  const setPairing = (p) => (p ? q("INSERT OR REPLACE INTO meta VALUES ('pairing', ?)").run(JSON.stringify(p)) : q("DELETE FROM meta WHERE key = 'pairing'").run());
+  let version = Date.now();                 // bumped whenever the phone has something new to do
+  let screen = { state: 'idle' };           // idle | requested | active; plus `reason` for the last ending
+  let shot = null;                          // pending screenshot id
+  let frame = null, frameSeq = 0;
+  const phoneWaiters = new Set();
+  const frameWaiters = new Set();
+  const viewers = new Set();                // SSE responses
+
+  const device = () => q('SELECT * FROM device').get();
+  const isOnline = (d) => !!d && Date.now() - d.last_seen < OFFLINE_MS;
+  function publicStatus() {
+    const d = device();
+    return {
+      paired: !!d,
+      online: isOnline(d),
+      model: d?.model, lastSeen: d?.last_seen, pairedAt: d?.paired_at,
+      phone: d ? JSON.parse(d.status || '{}') : {},
+      screen: { state: screen.state, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
+      retentionDays: RETENTION_DAYS,
+    };
+  }
+  function send(event, data) { for (const r of viewers) r.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+  let lastStatus = '';
+  function pushStatus() {
+    const s = publicStatus(), key = JSON.stringify({ ...s, lastSeen: 0 });
+    if (key !== lastStatus) { lastStatus = key; send('status', s); }
+  }
+  function changed() {
+    version = Math.max(version + 1, Date.now());
+    for (const w of [...phoneWaiters]) w();
+    pushStatus();
+  }
+  function endScreen(reason) {
+    if (screen.state === 'idle') return;
+    screen = { state: 'idle', reason };
+    shot = null; frame = null;
+    for (const w of [...frameWaiters]) w();
+    changed();
+  }
+  const phoneState = () => ({
+    v: version,
+    screen: screen.state === 'idle' ? { want: 'none' } : { want: screen.state, id: screen.id },
+    shot,
+  });
+
+  setInterval(() => {
+    const now = Date.now();
+    if (screen.state === 'requested' && now - screen.requestedAt > REQUEST_MS) endScreen('timeout');
+    if (screen.state === 'active') {
+      if (now - screen.lastFrame > STALL_MS) endScreen('lost');
+      else if (now - screen.lastView > NOVIEW_MS) endScreen('unwatched');
+      else if (now - screen.startedAt > MAX_SHARE_MS) endScreen('limit');
+    }
+    pushStatus();
+  }, 2000);
+  setInterval(() => { for (const r of viewers) r.write(': keepalive\n\n'); }, 25000);
+
+  function removeShot(id) {
+    shots.remove(id);
+    q('DELETE FROM screenshots WHERE id = ?').run(id);
+  }
+  function cleanup() {
+    const cut = Date.now() - RETENTION_DAYS * 86400000;
+    q('DELETE FROM notifications WHERE posted_at < ?').run(cut);
+    q('DELETE FROM usage WHERE end_at < ?').run(cut);
+    q('DELETE FROM sessions WHERE expires < ?').run(Date.now());
+    for (const s of q('SELECT id FROM screenshots WHERE taken_at < ?').all(cut)) removeShot(s.id);
+    for (const [k, list] of hits) if (Date.now() - list.at(-1) > 3600000) hits.delete(k);
+  }
+  cleanup();
+  setInterval(cleanup, 3600000);
+
+  // ---------- http helpers ----------
+  function reply(res, status, body, extra = {}) {
+    if (res.writableEnded || res.destroyed) return;
+    if (body === undefined || body === null) { res.writeHead(status, { ...HEADERS, ...extra }); return res.end(); }
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
+    res.writeHead(status, { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': buf.length, ...extra });
+    res.end(buf);
+  }
+  function readBody(req, max) {
+    return new Promise((ok, no) => {
+      const parts = []; let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > max) { no(new HttpError(413, 'Too large')); req.pause(); } else parts.push(c);
+      });
+      req.on('end', () => ok(Buffer.concat(parts)));
+      req.on('error', no);
+      req.on('aborted', () => no(new HttpError(400, 'Aborted')));
+    });
+  }
+  async function json(req, max = 65536) {
+    const b = await readBody(req, max);
+    let v;
+    try { v = JSON.parse(b.toString() || '{}'); } catch { throw new HttpError(400, 'Bad JSON'); }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'Bad JSON');
+    return v;
+  }
+  async function jpeg(req, max) {
+    const b = await readBody(req, max);
+    if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) throw new HttpError(400, 'Not a JPEG');
+    return b;
+  }
+  const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const time = (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new HttpError(400, 'Bad time'); return Math.min(Math.floor(n), Date.now() + 86400000); };
+
+  function cookie(req) {
+    const m = /(?:^|;\s*)fm_session=([\w-]+)/.exec(req.headers.cookie || '');
+    return m && m[1];
+  }
+  function isParent(req) {
+    const c = cookie(req);
+    return !!c && !!q('SELECT 1 FROM sessions WHERE token_hash = ? AND expires > ?').get(sha(c), Date.now());
+  }
+  function startSession(req, res) {
+    const t = token();
+    q('INSERT INTO sessions VALUES (?, ?)').run(sha(t), Date.now() + SESSION_MS);
+    const secure = isPrivateHost(req) ? '' : '; Secure';
+    reply(res, 200, { ok: true }, { 'Set-Cookie': `fm_session=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}` });
+  }
+  function requireDevice(req) {
+    const m = /^Bearer ([\w-]{20,})$/.exec(req.headers.authorization || '');
+    const d = device();
+    if (!m || !d || !safeEq(sha(m[1]), d.token_hash)) throw new HttpError(401, 'Not paired');
+    return d;
+  }
+  const seen = () => q('UPDATE device SET last_seen = ?').run(Date.now());
+
+  // ---------- phone API ----------
+  const phoneApi = {
+    async 'POST /device/pair'(req, res) {
+      guard(req, 'pair');
+      const b = await json(req);
+      const pairing = getPairing();
+      if (!pairing || pairing.expires < Date.now() || !safeEq(cleanCode(b.code), pairing.code))
+        throw new HttpError(403, 'That code is wrong or has expired.');
+      setPairing(null);
+      const t = token(), now = Date.now();
+      endScreen('ended');
+      q('INSERT OR REPLACE INTO device VALUES (1, ?, ?, ?, ?, ?)').run(sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
+      changed();
+      send('paired', {});
+      reply(res, 200, { token: t });
+    },
+
+    // The phone keeps one of these open; it is answered as soon as something changes.
+    async 'POST /device/poll'(req, res) {
+      requireDevice(req);
+      const b = await json(req);
+      const s = b.status && typeof b.status === 'object' ? b.status : {};
+      q('UPDATE device SET last_seen = ?, status = ?').run(Date.now(), JSON.stringify({
+        battery: Number.isInteger(s.battery) ? Math.max(0, Math.min(100, s.battery)) : null,
+        charging: !!s.charging, screenOn: !!s.screenOn,
+        notificationAccess: !!s.notificationAccess, usageAccess: !!s.usageAccess,
+        showNotices: !!s.showNotices, batteryUnrestricted: !!s.batteryUnrestricted,
+      }));
+      pushStatus();
+      if (b.v !== version) return reply(res, 200, phoneState());
+      const done = () => { clearTimeout(timer); phoneWaiters.delete(done); reply(res, 200, phoneState()); };
+      const timer = setTimeout(done, POLL_MS);
+      phoneWaiters.add(done);
+      res.on('close', () => { clearTimeout(timer); phoneWaiters.delete(done); });
+    },
+
+    async 'POST /device/events'(req, res) {
+      requireDevice(req);
+      const b = await json(req, 2 * 1024 * 1024);
+      const ns = Array.isArray(b.notifications) ? b.notifications.slice(0, 500) : [];
+      const us = Array.isArray(b.usage) ? b.usage.slice(0, 500) : [];
+      const added = [];
+      db.transaction(() => {
+        for (const n of ns) {
+          const row = [str(n.id, 64), str(n.pkg, 200), str(n.app, 100), str(n.title, 500), str(n.text, 4000), n.messaging ? 1 : 0, time(n.time)];
+          if (!row[0] || !row[1]) continue;
+          if (q('INSERT OR IGNORE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)').run(...row).changes)
+            added.push({ id: row[0], pkg: row[1], app: row[2], title: row[3], text: row[4], messaging: row[5], time: row[6] });
+        }
+        for (const u of us) {
+          const start = time(u.start), end = time(u.end), pkg = str(u.pkg, 200);
+          if (!pkg || end <= start) continue;
+          q(`INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET end_at = max(end_at, excluded.end_at)`)
+            .run(pkg + ':' + start, pkg, str(u.app, 100), u.messaging ? 1 : 0, start, end);
+        }
+      });
+      seen();
+      if (added.length) send('notifications', added.slice(-50));
+      if (us.length) send('usage', {});
+      reply(res, 200, { ok: true });
+    },
+
+    async 'POST /device/screen'(req, res) {
+      requireDevice(req);
+      const b = await json(req);
+      seen();
+      if (screen.state !== 'idle' && b.id === screen.id) {
+        if (b.event === 'accepted' && screen.state === 'requested') {
+          const now = Date.now();
+          screen = { state: 'active', id: screen.id, startedAt: now, lastFrame: now, lastView: now };
+          changed();
+        } else if (b.event === 'declined' && screen.state === 'requested') endScreen('declined');
+        else if (b.event === 'ended') endScreen('ended');
+      }
+      reply(res, 200, phoneState());
+    },
+
+    async 'POST /device/frame'(req, res, url) {
+      requireDevice(req);
+      if (screen.state !== 'active' || url.searchParams.get('id') !== screen.id) throw new HttpError(409, 'Sharing is over');
+      const b = await jpeg(req, 2 * 1024 * 1024);
+      if (screen.state !== 'active') throw new HttpError(409, 'Sharing is over');
+      frame = b; frameSeq++;
+      screen.lastFrame = Date.now();
+      seen();
+      for (const w of [...frameWaiters]) w();
+      reply(res, 200, { ok: true });
+    },
+
+    async 'POST /device/shot'(req, res, url) {
+      requireDevice(req);
+      const id = url.searchParams.get('id');
+      if (screen.state !== 'active' || !shot || id !== shot) throw new HttpError(409, 'No screenshot was requested');
+      const b = await jpeg(req, 15 * 1024 * 1024);
+      if (id !== shot) throw new HttpError(409, 'No screenshot was requested');
+      shots.save(id, b);
+      q('INSERT INTO screenshots VALUES (?, ?)').run(id, Date.now());
+      shot = null;
+      changed();
+      send('screenshot', { id });
+      reply(res, 200, { ok: true });
+    },
+  };
+
+  // ---------- dashboard API ----------
+  const range = (url) => [time(url.searchParams.get('from') || 0), time(url.searchParams.get('to') || Date.now() + 86400000)];
+  const openApi = {
+    async 'GET /api/me'(req, res) { reply(res, 200, { needsSetup: !hasParent(), signedIn: isParent(req) }); },
+
+    async 'POST /api/setup'(req, res) {
+      guard(req, 'setup');
+      const b = await json(req);
+      if (hasParent() || !setupCode) throw new HttpError(409, 'A parent account already exists. Sign in instead.');
+      if (!safeEq(cleanCode(b.code), setupCode)) throw new HttpError(403, 'That setup code is wrong. It was printed when you set up the server.');
+      const username = str(b.username, 60).trim(), pw = typeof b.password === 'string' ? b.password : '';
+      if (!username) throw new HttpError(400, 'Choose a user name.');
+      if (pw.length < 10 || pw.length > 200) throw new HttpError(400, 'Use a password of at least 10 characters.');
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = await scrypt(pw, salt);
+      if (hasParent()) throw new HttpError(409, 'A parent account already exists. Sign in instead.');
+      q('INSERT INTO parent VALUES (1, ?, ?, ?)').run(username, salt, hash);
+      setupCode = null;
+      startSession(req, res);
+    },
+
+    async 'POST /api/login'(req, res) {
+      guard(req, 'login');
+      const b = await json(req);
+      const p = q('SELECT * FROM parent').get();
+      const pw = typeof b.password === 'string' ? b.password.slice(0, 200) : '';
+      const hash = await scrypt(pw, p ? p.salt : 'none');
+      const nameOk = safeEq(str(b.username, 60).trim().toLowerCase(), p ? p.username.toLowerCase() : '');
+      if (!p || !safeEq(hash, p.hash) || !nameOk) throw new HttpError(401, 'Wrong user name or password.');
+      hits.delete('login:' + clientIp(req));
+      startSession(req, res);
+    },
+  };
+
+  const parentApi = {
+    async 'POST /api/logout'(req, res) {
+      q('DELETE FROM sessions WHERE token_hash = ?').run(sha(cookie(req)));
+      for (const r of viewers) if (r.session === cookie(req)) r.end();
+      reply(res, 200, { ok: true }, { 'Set-Cookie': 'fm_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' });
+    },
+    async 'GET /api/events'(req, res) {
+      res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store, no-transform' });
+      res.session = cookie(req);
+      viewers.add(res);
+      res.on('close', () => viewers.delete(res));
+      res.write(`event: status\ndata: ${JSON.stringify(publicStatus())}\n\n`);
+    },
+    async 'POST /api/pair-code'(req, res) {
+      const pairing = { code: code(8), expires: Date.now() + 10 * 60000 };
+      setPairing(pairing);
+      reply(res, 200, { ...pairing, lan: lanAddresses() });
+    },
+    async 'DELETE /api/device'(req, res) {
+      endScreen('ended');
+      for (const s of q('SELECT id FROM screenshots').all()) removeShot(s.id);
+      for (const t of ['device', 'notifications', 'usage']) db.exec('DELETE FROM ' + t);
+      setPairing(null);
+      changed();
+      reply(res, 200, { ok: true });
+    },
+
+    async 'GET /api/notifications'(req, res, url) {
+      const p = url.searchParams, [from, to] = range(url);
+      const where = ['posted_at >= ?', 'posted_at < ?'], args = [from, to];
+      for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
+        where.push('(instr(lower(title), lower(?)) OR instr(lower(text), lower(?)) OR instr(lower(app), lower(?)))');
+        args.push(word, word, word);
+      }
+      if (p.get('pkg')) { where.push('pkg = ?'); args.push(p.get('pkg')); }
+      if (p.get('messaging') === '1') where.push('messaging = 1');
+      const cur = /^(\d+)_(.+)$/.exec(p.get('before') || '');
+      if (cur) { where.push('(posted_at < ? OR (posted_at = ? AND id < ?))'); args.push(+cur[1], +cur[1], cur[2]); }
+      const rows = db.prepare(`SELECT id, pkg, app, title, text, messaging, posted_at AS time FROM notifications
+        WHERE ${where.join(' AND ')} ORDER BY posted_at DESC, id DESC LIMIT 51`).all(...args);
+      const more = rows.length > 50;
+      if (more) rows.pop();
+      reply(res, 200, { items: rows, next: more ? rows.at(-1).time + '_' + rows.at(-1).id : null });
+    },
+
+    // One entry per app for the period: time in the foreground, opens, notifications, and the raw marks for the day strip.
+    async 'GET /api/activity'(req, res, url) {
+      const [from, to] = range(url);
+      const apps = new Map();
+      const get = (r) => {
+        if (!apps.has(r.pkg)) apps.set(r.pkg, { pkg: r.pkg, app: r.app, messaging: r.messaging, ms: 0, sessions: [], notes: [] });
+        return apps.get(r.pkg);
+      };
+      for (const r of q('SELECT * FROM usage WHERE end_at > ? AND start_at < ? ORDER BY start_at').all(from, to)) {
+        const a = get(r), s = Math.max(r.start_at, from), e = Math.min(r.end_at, to);
+        a.ms += e - s; a.sessions.push([s, e]);
+      }
+      for (const r of q('SELECT pkg, app, messaging, posted_at FROM notifications WHERE posted_at >= ? AND posted_at < ? ORDER BY posted_at').all(from, to))
+        get(r).notes.push(r.posted_at);
+      reply(res, 200, { apps: [...apps.values()].sort((a, b) => b.ms - a.ms || b.notes.length - a.notes.length) });
+    },
+    async 'GET /api/apps'(req, res) {
+      reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications GROUP BY pkg ORDER BY app COLLATE NOCASE').all() });
+    },
+
+    async 'POST /api/screen/start'(req, res) {
+      if (!isOnline(device())) throw new HttpError(409, 'The phone is offline, so it cannot get the request.');
+      if (screen.state === 'idle') {
+        screen = { state: 'requested', id: token(), requestedAt: Date.now() };
+        changed();
+      }
+      reply(res, 200, publicStatus());
+    },
+    async 'POST /api/screen/stop'(req, res) { endScreen('stopped'); reply(res, 200, publicStatus()); },
+    async 'POST /api/screen/shot'(req, res) {
+      if (screen.state !== 'active') throw new HttpError(409, 'Screenshots only work while the screen is being shared.');
+      if (!shot) { shot = crypto.randomUUID(); changed(); }
+      reply(res, 200, { id: shot });
+    },
+    async 'GET /api/screen/frame'(req, res, url) {
+      if (screen.state !== 'active') throw new HttpError(409, 'Not sharing');
+      screen.lastView = Date.now();
+      const after = Number(url.searchParams.get('after') || 0);
+      const give = () => {
+        if (screen.state !== 'active') return reply(res, 409, { error: 'Not sharing' });
+        reply(res, 200, frame, { 'Content-Type': 'image/jpeg', 'X-Frame-Seq': String(frameSeq) });
+      };
+      if (frame && frameSeq !== after) return give();
+      const done = () => { clearTimeout(timer); frameWaiters.delete(done); give(); };
+      const timer = setTimeout(() => { frameWaiters.delete(done); reply(res, 204); }, 20000);
+      frameWaiters.add(done);
+      res.on('close', () => { clearTimeout(timer); frameWaiters.delete(done); });
+    },
+    async 'GET /api/screenshots'(req, res, url) {
+      const [from, to] = range(url);
+      reply(res, 200, { items: q('SELECT id, taken_at AS time FROM screenshots WHERE taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT 200').all(from, to) });
+    },
+  };
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const key = req.method + ' ' + url.pathname;
+    if (key === 'GET /healthz') return reply(res, 200, { ok: true });
+    if (Object.hasOwn(phoneApi, key)) return phoneApi[key](req, res, url);
+    if (!url.pathname.startsWith('/api/')) throw new HttpError(404, 'Not found');
+
+    // Browsers will not let another site add this header, which blocks forged requests.
+    if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'dashboard') throw new HttpError(403, 'Forbidden');
+    if (Object.hasOwn(openApi, key)) return openApi[key](req, res, url);
+    if (!isParent(req)) throw new HttpError(401, 'Sign in first.');
+    if (Object.hasOwn(parentApi, key)) return parentApi[key](req, res, url);
+
+    const m = /^\/api\/screenshots\/([0-9a-f-]{36})$/.exec(url.pathname);
+    if (m && q('SELECT 1 FROM screenshots WHERE id = ?').get(m[1])) {
+      if (req.method === 'GET') return reply(res, 200, shots.read(m[1]), { 'Content-Type': 'image/jpeg' });
+      if (req.method === 'DELETE') { removeShot(m[1]); return reply(res, 200, { ok: true }); }
+    }
+    throw new HttpError(404, 'Not found');
+  }
+
+  const listener = (req, res) => {
+    handle(req, res).catch((e) => {
+      if (!(e instanceof HttpError)) console.error(e);
+      if (res.headersSent) return res.destroy();
+      const extra = e.status === 413 ? { Connection: 'close' } : {};
+      reply(res, e.status || 500, { error: e instanceof HttpError ? e.message : 'Server error' }, extra);
+    });
+  };
+  return { listener, setupCode: () => setupCode };
+}
+
+module.exports = { createApp, HEADERS_FOR_PAGES, isPrivateIp };

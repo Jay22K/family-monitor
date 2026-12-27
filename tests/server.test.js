@@ -1,0 +1,170 @@
+'use strict';
+// Runs the real server on a temporary folder and drives it as both the phone and the dashboard.
+// With CLOUDFLARE=1 it does the same inside Cloudflare's runtime (run `npm install` in cloudflare/ first).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fm-'));
+const PORT = 18080, B = `http://127.0.0.1:${PORT}`;
+const SERVER = path.join(__dirname, '../server/server.js');
+const ENV = { ...process.env, PORT, DATA_DIR: dir, SETUP_CODE: 'SETUPCODE1', POLL_MS: 1500, REQUEST_MS: 3000, STALL_MS: 5000, NOVIEW_MS: 4000 };
+let child, cookie = '', token = '';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CF = !!process.env.CLOUDFLARE;
+async function boot() {
+  if (CF) {
+    const cwd = path.join(__dirname, '../cloudflare');
+    const vars = ['SETUP_CODE', 'POLL_MS', 'REQUEST_MS', 'STALL_MS', 'NOVIEW_MS'].flatMap((k) => ['--var', `${k}:${ENV[k]}`]);
+    child = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--ip', '127.0.0.1', '--port', PORT, '--persist-to', dir, '--log-level', 'error', ...vars], { cwd, env: process.env, stdio: ['ignore', 'inherit', 'inherit'] });
+  } else child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', SERVER], { env: ENV, stdio: 'inherit' });
+  for (let i = 0; i < 600; i++) { try { if ((await fetch(B + '/healthz')).ok) return; } catch { /* not up yet */ } await sleep(50); }
+  throw new Error('The server did not start');
+}
+const web = async (method, url, body, extra = {}) => {
+  const r = await fetch(B + url, { method, headers: { 'X-Requested-With': 'dashboard', cookie, ...extra }, body: body && JSON.stringify(body) });
+  return { status: r.status, headers: r.headers, body: await r.json().catch(() => null) };
+};
+const phone = async (url, body, t = token) => {
+  const raw = Buffer.isBuffer(body);
+  const r = await fetch(B + url, { method: 'POST', headers: { Authorization: 'Bearer ' + t }, body: raw ? body : JSON.stringify(body) });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+const STATUS = { battery: 80, notificationAccess: true, usageAccess: true, showNotices: true, batteryUnrestricted: true };
+test.before(boot);
+test.after(async () => { child.kill(); await sleep(CF ? 1500 : 200); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('setup needs the code and a long password, and works once', async () => {
+  assert.equal((await web('POST', '/api/setup', { code: 'WRONG', username: 'mum', password: 'long enough pw' })).status, 403);
+  assert.equal((await web('POST', '/api/setup', { code: 'setup-code1', username: 'mum', password: 'short' })).status, 400);
+  const r = await web('POST', '/api/setup', { code: 'setup-code1', username: 'mum', password: 'long enough pw' });
+  assert.equal(r.status, 200);
+  const c = r.headers.get('set-cookie');
+  assert.match(c, /HttpOnly; SameSite=Strict/);
+  cookie = c.split(';')[0];
+  assert.equal((await web('POST', '/api/setup', { code: 'setup-code1', username: 'x', password: 'long enough pw' })).status, 409);
+});
+test('cookie is Secure on a public host name', { skip: CF }, async () => {
+  const out = execFileSync('curl', ['-s', '-i', '--noproxy', '*', '-H', 'Host: family.example.com', '-H', 'X-Requested-With: dashboard', '--data-raw', '{"username":"MUM","password":"long enough pw"}', B + '/api/login']).toString();
+  assert.match(out, /set-cookie: .*; Secure/i);
+});
+test('everything private refuses strangers and forged requests', async () => {
+  for (const u of ['/api/notifications', '/api/activity', '/api/apps', '/api/events', '/api/screen/frame', '/api/screenshots'])
+    assert.equal((await fetch(B + u)).status, 401, u);
+  assert.equal((await fetch(B + '/api/pair-code', { method: 'POST', headers: { cookie } })).status, 403);
+  for (const u of ['/device/poll', '/device/events', '/device/frame', '/device/shot', '/device/screen'])
+    assert.equal((await phone(u, {}, 'x'.repeat(43))).status, 401, u);
+  assert.equal((await fetch(B + '/../server.js')).status, 404);
+  assert.equal((await fetch(B + '/data/monitor.db')).status, 404);
+});
+test('pairing code works once', async () => {
+  const code = (await web('POST', '/api/pair-code')).body.code;
+  assert.equal((await phone('/device/pair', { code: 'AAAAAAAA', model: 'x' }, 'none')).status, 403);
+  const r = await phone('/device/pair', { code: code.toLowerCase().slice(0, 4) + '-' + code.slice(4), model: 'samsung SM-S921B' }, 'none');
+  assert.equal(r.status, 200); token = r.body.token;
+  assert.equal((await phone('/device/pair', { code, model: 'x' }, 'none')).status, 403);
+});
+const noon = new Date().setHours(12, 0, 0, 0) - 86400000;
+test('notifications: stored once, searchable by text and date, paged', async () => {
+  const mk = (i, over) => ({ id: 'n' + i, pkg: 'com.whatsapp', app: 'WhatsApp', title: 'Asha', text: 'message ' + i, time: noon + i * 1000, messaging: true, ...over });
+  const list = Array.from({ length: 120 }, (_, i) => mk(i));
+  list.push(mk(500, { pkg: 'com.game', app: 'Game', title: '100% off', text: '<img src=x onerror=alert(1)> नमस्ते', messaging: false, time: noon - 5 * 86400000 }));
+  assert.equal((await phone('/device/events', { notifications: list, usage: [] })).status, 200);
+  await phone('/device/events', { notifications: list, usage: [] });
+  let seen = 0, before = '';
+  do { const r = (await web('GET', '/api/notifications?before=' + before)).body; seen += r.items.length; before = r.next; } while (before);
+  assert.equal(seen, 121);
+  const find = async (p) => (await web('GET', '/api/notifications?' + new URLSearchParams(p))).body.items.length;
+  assert.equal(await find({ q: 'asha 77' }), 1);
+  assert.equal(await find({ q: '100%' }), 1);
+  assert.equal(await find({ q: '%' }), 1);
+  assert.equal(await find({ q: 'नमस्ते' }), 1);
+  assert.equal(await find({ pkg: 'com.game' }), 1);
+  assert.equal(await find({ from: noon - 5 * 86400000 - 1, to: noon - 5 * 86400000 + 1 }), 1);
+  assert.equal(await find({ from: noon + 200000 }), 0);
+});
+test('activity: an open session grows, and days are cut at midnight', async () => {
+  const day = new Date(noon).setHours(0, 0, 0, 0);
+  const s = { pkg: 'com.whatsapp', app: 'WhatsApp', messaging: true, start: day - 600000 };
+  await phone('/device/events', { usage: [{ ...s, end: day + 60000 }] });
+  await phone('/device/events', { usage: [{ ...s, end: day + 300000 }] });
+  await phone('/device/events', { usage: [{ ...s, end: day + 60000 }] });
+  const a = (await web('GET', `/api/activity?from=${day}&to=${day + 86400000}`)).body.apps.find((x) => x.pkg === 'com.whatsapp');
+  assert.equal(a.ms, 300000); assert.equal(a.sessions.length, 1); assert.equal(a.notes.length, 120);
+});
+async function sync() { return (await phone('/device/poll', { v: 0, status: STATUS })).body; }
+test('the phone hears about a screen request at once', async () => {
+  const s = await sync();
+  const t = Date.now(), waiting = phone('/device/poll', { v: s.v, status: STATUS });
+  await sleep(100);
+  await web('POST', '/api/screen/start');
+  assert.equal((await waiting).body.screen.want, 'requested');
+  assert.ok(Date.now() - t < 800);
+});
+test('no picture or screenshot is possible before the child accepts', async () => {
+  const { id } = (await sync()).screen;
+  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 409);
+  assert.equal((await web('POST', '/api/screen/shot')).status, 409);
+  assert.equal((await web('GET', '/api/screen/frame')).status, 409);
+  await phone('/device/screen', { id, event: 'declined' });
+  assert.equal((await sync()).screen.want, 'none');
+  assert.equal((await phone('/device/screen', { id, event: 'accepted' })).body.screen.want, 'none');
+});
+test('sharing: live pictures, screenshot, stop', async () => {
+  await web('POST', '/api/screen/start');
+  const { id } = (await sync()).screen;
+  await phone('/device/screen', { id, event: 'accepted' });
+  assert.equal((await phone('/device/frame?id=' + id, Buffer.from('nope'))).status, 400);
+  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 200);
+  const f = await fetch(B + '/api/screen/frame', { headers: { cookie } });
+  assert.equal(f.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await f.arrayBuffer()), JPG);
+  const big = Buffer.concat([JPG, crypto.randomBytes(2500000)]);
+  await web('POST', '/api/screen/shot');
+  const shot = (await sync()).shot;
+  assert.equal((await phone('/device/shot?id=..%2Fevil', JPG)).status, 409);
+  assert.equal((await phone('/device/shot?id=' + shot, big)).status, 200);
+  assert.equal((await phone('/device/shot?id=' + shot, JPG)).status, 409);
+  assert.equal((await web('GET', '/api/screenshots')).body.items.length, 1);
+  assert.equal((await fetch(B + '/api/screenshots/' + shot)).status, 401);
+  const saved = await fetch(B + '/api/screenshots/' + shot, { headers: { cookie } });
+  assert.ok(Buffer.from(await saved.arrayBuffer()).equals(big));
+  await web('POST', '/api/screen/stop');
+  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 409);
+  assert.equal((await web('DELETE', '/api/screenshots/' + shot)).status, 200);
+  if (!CF) assert.equal(fs.readdirSync(path.join(dir, 'screenshots')).length, 0);
+});
+test('sharing stops by itself when nobody watches, and requests expire', async () => {
+  await web('POST', '/api/screen/start');
+  const { id } = (await sync()).screen;
+  await phone('/device/screen', { id, event: 'accepted' });
+  let status = 200;
+  for (let i = 0; i < 16 && status === 200; i++) { status = (await phone('/device/frame?id=' + id, JPG)).status; await sleep(500); }
+  assert.equal(status, 409);
+  await web('POST', '/api/screen/start');
+  await sleep(5500);
+  assert.equal((await sync()).screen.want, 'none');
+});
+test('data and login survive a restart', async () => {
+  child.kill(); await new Promise((r) => child.on('exit', r)); await boot();
+  assert.equal((await web('GET', '/api/me')).body.signedIn, true);
+  assert.equal((await sync()).screen.want, 'none');
+});
+test('sign out ends the session; repeated wrong passwords are blocked', async () => {
+  const old = cookie;
+  await web('POST', '/api/logout');
+  cookie = old; assert.equal((await web('GET', '/api/apps')).status, 401);
+  const codes = [];
+  for (let i = 0; i < 11; i++) codes.push((await web('POST', '/api/login', { username: 'mum', password: 'bad' + i })).status);
+  assert.deepEqual([codes[0], codes[9], codes[10]], [401, 401, 429]);
+  child.kill(); await new Promise((r) => child.on('exit', r)); await boot();
+  const r = await web('POST', '/api/login', { username: 'mum', password: 'long enough pw' });
+  assert.equal(r.status, 200); cookie = r.headers.get('set-cookie').split(';')[0];
+});
+test('removing the phone deletes everything and locks it out', async () => {
+  assert.equal((await web('DELETE', '/api/device')).status, 200);
+  assert.equal((await phone('/device/poll', { v: 0 })).status, 401);
+  assert.equal((await web('GET', '/api/notifications')).body.items.length, 0);
+});

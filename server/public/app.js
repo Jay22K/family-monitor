@@ -1,0 +1,335 @@
+'use strict';
+const root = document.getElementById('root');
+const DAY = 86400000;
+
+// Builds elements. Text always goes in as text, never as HTML.
+function h(tag, props, ...kids) {
+  const [name, ...cls] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
+}
+async function api(method, url, body) {
+  let r;
+  try {
+    r = await fetch(url, {
+      method, credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'dashboard', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new Error('Cannot reach the server. Check your connection.'); }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && signedIn) { signedIn = false; start(); }
+  if (!r.ok) throw new Error(data.error || 'Something went wrong.');
+  return data;
+}
+const act = (fn) => async (e) => {
+  const b = e?.currentTarget; if (b) b.disabled = true;
+  try { await fn(e); } catch (err) { toast(err.message); } finally { if (b) b.disabled = false; }
+};
+
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const dayName = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const midnight = (t) => new Date(t).setHours(0, 0, 0, 0);
+const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
+const isoDay = (t) => { const d = new Date(t); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : dayName(t);
+}
+function duration(ms) {
+  const m = Math.round(ms / 60000);
+  return ms <= 0 ? '0 min' : m < 1 ? 'under 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+let signedIn = false, events = null, status = null, view = 'notifications', refresh = () => {}, onStatus = () => {}, leave = () => {};
+let day = midnight(Date.now()), allDays = false;
+
+// ---------- sign in ----------
+async function start() {
+  if (events) { events.close(); events = null; }
+  leave(); leave = () => {};
+  try {
+    const me = await api('GET', '/api/me');
+    if (me.signedIn) { signedIn = true; return openDashboard(); }
+    gate(me.needsSetup);
+  } catch (e) {
+    root.replaceChildren(h('.gate', null, h('p', null, e.message), h('button', { onclick: start }, 'Try again')));
+  }
+}
+function field(label, props) { return h('label.field', null, label, h('input', { required: true, ...props })); }
+function gate(setup) {
+  const error = h('p.error', { role: 'alert' });
+  const form = h('form', {
+    async onsubmit(e) {
+      e.preventDefault(); error.textContent = '';
+      const btn = form.querySelector('button'); btn.disabled = true;
+      try {
+        await api('POST', setup ? '/api/setup' : '/api/login', Object.fromEntries(new FormData(form)));
+        await start();
+      } catch (err) { error.textContent = err.message; btn.disabled = false; }
+    },
+  },
+    setup && field('Setup code', { name: 'code', autocomplete: 'off', placeholder: 'Printed when you set up the server' }),
+    field('User name', { name: 'username', autocomplete: 'username' }),
+    field('Password', { name: 'password', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', minLength: setup ? 10 : 0 }),
+    error, h('button.main', { type: 'submit' }, setup ? 'Create parent login' : 'Sign in'));
+  root.replaceChildren(h('main.gate', null, h('.card', null,
+    h('img', { src: '/icon.svg', alt: '' }),
+    h('h1', null, setup ? 'Create the parent login' : 'Family Monitor'),
+    setup && h('p.soft.small', null, 'Use at least 10 characters. Only one parent login exists.'), form)));
+}
+
+// ---------- shell ----------
+const VIEWS = { notifications: 'Notifications', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
+function openDashboard() {
+  const head = h('.who'), warn = h('div'), body = h('main');
+  const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
+  const go = (id) => {
+    leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
+    for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
+    body.replaceChildren();
+    ({ notifications: notificationsView, messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
+  };
+  root.replaceChildren(h('.wrap', null,
+    h('header', null, h('img', { src: '/icon.svg', alt: '' }), head,
+      h('button.link', { onclick: act(async () => { await api('POST', '/api/logout'); signedIn = false; start(); }) }, 'Sign out')),
+    nav, warn, body));
+
+  let first = true;
+  events = new EventSource('/api/events');
+  events.addEventListener('status', (e) => {
+    status = JSON.parse(e.data);
+    const p = status.phone, live = status.screen.state === 'active';
+    head.replaceChildren(h('h1', null, status.paired ? status.model : 'Family Monitor'),
+      h('.state.small.soft', null, h('span.dot' + (live ? '.live' : status.online ? '.on' : '')),
+        !status.paired ? 'No phone connected yet'
+          : (live ? 'Screen sharing is on' : status.online ? 'Online' : 'Offline, last seen ' + ago(status.lastSeen))
+            + (Number.isInteger(p.battery) ? ` · battery ${p.battery}%${p.charging ? ', charging' : ''}` : '')));
+    const missing = status.paired && 'notificationAccess' in p ? [
+      !p.notificationAccess && 'Notification access is off, so no notifications are recorded.',
+      !p.usageAccess && 'Usage access is off, so app activity is not recorded.',
+      !p.showNotices && 'The app cannot show notices, so your child will not see screen requests.',
+      !p.batteryUnrestricted && 'Battery use is restricted, so the phone may drop offline.'].filter(Boolean) : [];
+    warn.replaceChildren(...(missing.length ? [h('.warn', null, h('b', null, 'Fix these in the app on the phone'), h('ul', null, missing.map((m) => h('li', null, m))))] : []));
+    if (first) { first = false; go(status.paired ? view : 'phone'); }
+    else onStatus(status);
+  });
+  events.addEventListener('notifications', (e) => refresh('notifications', JSON.parse(e.data)));
+  for (const name of ['usage', 'screenshot', 'paired']) events.addEventListener(name, () => refresh(name));
+  events.onerror = () => {
+    head.querySelector('.state')?.replaceChildren(h('span.dot'), 'Connection to the server lost, retrying');
+    if (events?.readyState === EventSource.CLOSED) start();
+  };
+}
+
+// Shared day picker
+function dayPicker(change, withAll) {
+  const input = h('input', { type: 'date', 'aria-label': 'Date', onchange: () => { if (input.value) { const [y, m, d] = input.value.split('-'); set(new Date(y, m - 1, d).getTime()); } } });
+  const next = h('button', { 'aria-label': 'Next day', onclick: () => set(addDays(day, 1)) }, '›');
+  const all = withAll && h('input', { type: 'checkbox', checked: allDays, onchange: () => { allDays = all.checked; draw(); change(); } });
+  const box = h('.day', null, h('button', { 'aria-label': 'Previous day', onclick: () => set(addDays(day, -1)) }, '‹'), input, next);
+  function set(t) { day = Math.min(midnight(t), midnight(Date.now())); if (all) { allDays = all.checked = false; } draw(); change(); }
+  function draw() {
+    input.value = isoDay(day); input.max = isoDay(Date.now());
+    next.disabled = day >= midnight(Date.now()); box.classList.toggle('off', !!all && allDays);
+  }
+  draw();
+  return [box, all && h('label.toggle', null, all, 'All dates')].filter(Boolean);
+}
+const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
+
+// ---------- notifications ----------
+function notificationsView(body) {
+  const search = h('input.grow', { type: 'search', placeholder: 'Search sender, text or app', 'aria-label': 'Search notifications', oninput: debounce(() => load(), 250) });
+  const app = h('select', { 'aria-label': 'App', onchange: () => load() }, h('option', { value: '' }, 'All apps'));
+  const list = h('.card.list'), more = h('button.more', { hidden: true, onclick: act(() => load(true)) }, 'Show older');
+  let next = null, run = 0, lastDay = null;
+  body.append(h('.bar', null, search, app, dayPicker(() => load(), true)), list, more);
+
+  api('GET', '/api/apps').then((r) => app.append(...r.apps.map((a) => h('option', { value: a.pkg }, a.app)))).catch(() => {});
+
+  async function load(older) {
+    const mine = ++run;
+    const p = new URLSearchParams({ q: search.value, pkg: app.value });
+    if (!allDays) { p.set('from', day); p.set('to', addDays(day, 1)); }
+    if (older && next) p.set('before', next);
+    try {
+      const r = await api('GET', '/api/notifications?' + p);
+      if (mine !== run) return;
+      if (!older) { list.replaceChildren(); lastDay = null; }
+      for (const n of r.items) {
+        const d = midnight(n.time);
+        if (allDays && d !== lastDay) list.append(h('.dayhead', null, dayName(d)));
+        lastDay = d;
+        list.append(h('article.note', null, h('time', { dateTime: new Date(n.time).toISOString() }, clock(n.time)),
+          h('div', null, h('.app', null, n.app, n.messaging ? h('span.tag', null, 'Messaging') : null),
+            n.title && h('.title', null, n.title),
+            n.text ? h('.text', null, n.text) : !n.title && h('.text.soft', null, 'No content was shown'))));
+      }
+      if (!list.children.length) list.append(h('.empty', null, search.value || app.value ? 'No notifications match.' : allDays ? 'No notifications recorded yet.' : 'No notifications on this day.'));
+      next = r.next; more.hidden = !next;
+    } catch (e) { if (mine === run) toast(e.message); }
+  }
+  load();
+  const live = debounce(() => { if (window.scrollY < 300) load(); else toast('New notifications arrived. Scroll up to see them.'); }, 400);
+  refresh = (what) => { if (what === 'notifications' && (allDays || day === midnight(Date.now()))) live(); };
+}
+
+// ---------- activity ----------
+const NS = 'http://www.w3.org/2000/svg';
+function strip(a, from, to) {
+  const s = document.createElementNS(NS, 'svg');
+  s.setAttribute('viewBox', '0 0 1440 34'); s.setAttribute('preserveAspectRatio', 'none'); s.setAttribute('class', 'strip'); s.setAttribute('role', 'img');
+  s.setAttribute('aria-label', `${a.app}: used ${duration(a.ms)}, ${a.notes.length} notifications`);
+  const rect = (cls, x, y, w, hh) => { const r = document.createElementNS(NS, 'rect'); for (const [k, v] of Object.entries({ class: cls, x, y, width: w, height: hh })) r.setAttribute(k, v); s.append(r); };
+  const x = (t) => (t - from) / (to - from) * 1440;
+  rect('track', 0, 10, 1440, 24);
+  for (const [b, e] of a.sessions) rect('use', x(b), 10, Math.max(3, x(e) - x(b)), 24);
+  for (const t of a.notes) rect('bell', Math.min(1437, x(t)), 0, 3, 7);
+  return s;
+}
+function activityView(body, messagingOnly) {
+  const summary = h('p.soft', { style: '' }), list = h('.card.list');
+  const open = new Set();
+  let run = 0;
+  body.append(h('.bar', null, dayPicker(() => load()), summary),
+    h('.key', null, h('span', null, h('i'), 'App on screen'), h('span', null, h('i.bell'), 'Notification arrived')), list,
+    messagingOnly && h('p.soft.small', { }, h('br'), 'Message text comes only from notifications. Chats inside WhatsApp and other apps stay private and are never opened.'));
+  async function load() {
+    const mine = ++run, from = day, to = addDays(day, 1);
+    try {
+      let { apps } = await api('GET', `/api/activity?from=${from}&to=${to}`);
+      if (mine !== run) return;
+      if (messagingOnly) apps = apps.filter((a) => a.messaging);
+      const total = apps.reduce((n, a) => n + a.ms, 0), notes = apps.reduce((n, a) => n + a.notes.length, 0);
+      summary.textContent = apps.length ? `${duration(total)} in total, ${notes} ${notes === 1 ? 'notification' : 'notifications'}` : '';
+      const previews = messagingOnly ? (await api('GET', `/api/notifications?messaging=1&from=${from}&to=${to}`)).items : [];
+      if (mine !== run) return;
+      list.replaceChildren(...apps.map((a) => {
+        const mineNotes = previews.filter((n) => n.pkg === a.pkg).slice(0, 5);
+        return h('.app-row', null,
+          h('.app-top', null, h('b', null, a.app), h('span', null, duration(a.ms)),
+            h('span.soft.small', null, `opened ${a.sessions.length}×, ${a.notes.length} ${a.notes.length === 1 ? 'notification' : 'notifications'}`)),
+          strip(a, from, to), h('.hours', { 'aria-hidden': 'true' }, ['12 am', '6 am', '12 pm', '6 pm', '12 am'].map((t) => h('span', null, t))),
+          (a.sessions.length || mineNotes.length) ? h('details', { open: open.has(a.pkg), ontoggle: (e) => (e.target.open ? open.add(a.pkg) : open.delete(a.pkg)) },
+            h('summary', null, messagingOnly ? 'Times and latest previews' : 'Times'),
+            h('ul', null, a.sessions.map(([b, e]) => h('li', null, `${clock(b)} to ${clock(e)} (${duration(e - b)})`))),
+            mineNotes.map((n) => h('p.small', null, h('span.soft', null, clock(n.time) + '  '), h('b', null, n.title), n.title && n.text ? ': ' : '', n.text))) : null);
+      }));
+      if (!apps.length) list.append(h('.empty', null, messagingOnly ? 'No messaging activity on this day.' : 'No app activity on this day.'));
+    } catch (e) { if (mine === run) toast(e.message); }
+  }
+  load();
+  const live = debounce(load, 800);
+  refresh = (what) => { if ((what === 'usage' || what === 'notifications') && day === midnight(Date.now())) live(); };
+}
+
+// ---------- screen ----------
+const ENDINGS = {
+  declined: 'Your child chose “Not now”.', timeout: 'No answer within 2 minutes.', ended: 'Sharing was ended on the phone.',
+  stopped: 'You ended sharing.', lost: 'The phone stopped sending its screen.', unwatched: 'Sharing ended because nobody was watching.', limit: 'Sharing ended after the 30 minute limit.',
+};
+function screenView(body) {
+  const phone = h('.phone'), text = h('p'), buttons = h('.bar'), shots = h('.shots');
+  let img = null, watching = false, stopped = false, url = null, ctl = null;
+  body.append(h('.screen', null, phone, h('.side', null,
+    h('.card.stack', null, h('h2', null, 'Live screen'), text, buttons,
+      h('p.soft.small', null, 'Your child gets a request and must accept it each time. The phone shows a sharing notice until it ends. Apps that block capture, such as banking apps, appear black.')),
+    h('.card', null, h('h2', null, 'Saved screenshots'), shots))));
+
+  async function watch() {
+    if (watching) return; watching = true;
+    let after = 0;
+    while (!stopped && status.screen.state === 'active') {
+      try {
+        ctl = new AbortController();
+        const r = await fetch('/api/screen/frame?after=' + after, { signal: ctl.signal });
+        if (r.status === 200) {
+          after = r.headers.get('X-Frame-Seq');
+          const nu = URL.createObjectURL(await r.blob());
+          if (!img) { img = h('img', { alt: 'Live view of the phone screen' }); phone.replaceChildren(img); }
+          img.src = nu; await img.decode().catch(() => {});
+          if (url) URL.revokeObjectURL(url); url = nu;
+        } else if (r.status !== 204) await new Promise((k) => setTimeout(k, 1000));
+      } catch { if (!stopped) await new Promise((k) => setTimeout(k, 1500)); }
+    }
+    watching = false; img = null; if (url) URL.revokeObjectURL(url); url = null;
+    if (!stopped) draw(status);
+  }
+  const post = (what, msg) => act(async () => { await api('POST', '/api/screen/' + what); if (msg) toast(msg); });
+  function draw(s) {
+    const st = s.screen.state;
+    phone.classList.toggle('live', st === 'active');
+    if (st !== 'active' || !img) phone.replaceChildren(h('p', null, st === 'active' ? 'Waiting for the first picture…' : st === 'requested' ? 'Waiting for your child to accept…' : 'Nothing is being shared'));
+    if (st === 'active') {
+      text.textContent = `Live since ${clock(s.screen.startedAt)}.`;
+      buttons.replaceChildren(h('button.main', { onclick: post('shot'), disabled: s.screen.shotPending }, s.screen.shotPending ? 'Taking screenshot…' : 'Take screenshot'), h('button.danger', { onclick: post('stop') }, 'Stop sharing'));
+      watch();
+    } else if (st === 'requested') {
+      text.textContent = 'Request sent. It shows as a notification on the phone for 2 minutes.';
+      buttons.replaceChildren(h('button', { onclick: post('stop') }, 'Cancel request'));
+    } else {
+      text.textContent = !s.online ? 'The phone is offline, so it cannot get a request right now.' : ENDINGS[s.screen.reason] || 'Ask to see what is on the phone right now.';
+      buttons.replaceChildren(h('button.main', { onclick: post('start'), disabled: !s.online }, s.screen.reason ? 'Ask again' : 'Ask to see screen'));
+    }
+  }
+  async function loadShots() {
+    try {
+      const { items } = await api('GET', '/api/screenshots');
+      shots.replaceChildren(...items.map((s) => h('.shot', null,
+        h('a', { href: '/api/screenshots/' + s.id, target: '_blank', rel: 'noopener' }, h('img', { src: '/api/screenshots/' + s.id, loading: 'lazy', alt: 'Screenshot from ' + new Date(s.time).toLocaleString() })),
+        h('div', null, h('span.small.soft', null, new Date(s.time).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })),
+          h('button.link.danger', { 'aria-label': 'Delete screenshot', onclick: act(async () => { if (confirm('Delete this screenshot?')) { await api('DELETE', '/api/screenshots/' + s.id); loadShots(); } }) }, 'Delete')))));
+      if (!items.length) shots.replaceChildren(h('p.soft.small', null, 'None yet.'));
+    } catch (e) { toast(e.message); }
+  }
+  leave = () => { stopped = true; ctl?.abort(); };
+  onStatus = draw; draw(status); loadShots();
+  refresh = (what) => { if (what === 'screenshot') { loadShots(); toast('Screenshot saved'); } };
+}
+
+// ---------- phone setup ----------
+function phoneView(body) {
+  let shown = null;
+  const box = h('.stack');
+  body.append(box);
+  const getCode = act(async () => { shown = await api('POST', '/api/pair-code'); draw(); });
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  // The phone cannot open "localhost"; show this computer's address on the home network instead.
+  const address = () => (!local ? location.origin : shown ? shown.lan.join('  or  ') || 'this computer has no network address' : 'shown after you get a code');
+  function draw() {
+    box.replaceChildren(
+      h('.card', null, h('h2', null, status.paired ? 'Reconnect or replace the phone' : 'Connect the phone'),
+        h('ol', null, h('li', null, 'Install the Family Monitor app on your child’s phone and open it.'),
+          h('li', null, 'Enter this address: ', h('b', null, address())),
+          h('li', null, 'Enter a pairing code from the button below.')),
+        shown ? h('div', null, h('.code', null, shown.code.slice(0, 4) + '-' + shown.code.slice(4)), h('p.small.soft', null, `Works once, until ${clock(shown.expires)}.`)) : null,
+        h('button' + (status.paired ? '' : '.main'), { onclick: getCode }, shown ? 'Get a new code' : 'Get pairing code'),
+        status.paired && h('p.small.soft', null, 'Pairing again keeps the history and disconnects the old app.')),
+      h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${status.retentionDays} days are deleted automatically.`),
+        status.paired && h('button.danger', { onclick: act(async () => {
+          if (!confirm('Remove this phone and permanently delete all notifications, activity and screenshots?')) return;
+          await api('DELETE', '/api/device'); shown = null; toast('Phone removed and history deleted');
+        }) }, 'Remove phone and delete all history')));
+  }
+  draw();
+  let was = status.paired;
+  onStatus = (s) => { if (s.paired !== was) { was = s.paired; draw(); } };
+  refresh = (what) => { if (what === 'paired') { shown = null; draw(); toast('Phone connected'); } };
+}
+
+start();

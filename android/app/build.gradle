@@ -1,0 +1,23 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'app.familymonitor.child'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'app.familymonitor.child'
+        minSdk 34
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        release {
+            storeFile rootProject.file('signing/family-monitor.jks')
+            def pass = rootProject.file('signing/password.txt')
+            if (pass.exists()) { storePassword pass.text.trim(); keyPassword pass.text.trim() }
+            keyAlias 'family-monitor'
+        }
+    }
+    buildTypes { release { minifyEnabled false; signingConfig signingConfigs.release } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}

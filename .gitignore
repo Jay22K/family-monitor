@@ -1,0 +1,8 @@
+server/data/
+android/build/
+android/.gradle/
+android/app/build/
+android/signing/
+node_modules/
+cloudflare/.wrangler/
+cloudflare/setup-code.txt

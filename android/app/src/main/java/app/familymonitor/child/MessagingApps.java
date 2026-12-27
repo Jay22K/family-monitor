@@ -1,0 +1,30 @@
+package app.familymonitor.child;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Apps shown in the dashboard's Messaging section. Add a package name here to support another one. */
+final class MessagingApps {
+    private static final Set<String> KNOWN = new HashSet<String>(Arrays.asList(
+            "com.whatsapp", "com.whatsapp.w4b",
+            "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram",
+            "org.thoughtcrime.securesms",
+            "com.google.android.apps.messaging", "com.samsung.android.messaging",
+            "com.google.android.apps.dynamite", "com.google.android.apps.tachyon",
+            "com.facebook.orca", "com.facebook.mlite", "com.instagram.android",
+            "com.snapchat.android", "com.discord", "com.viber.voip", "jp.naver.line.android",
+            "com.tencent.mm", "com.kakao.talk", "com.imo.android.imoim", "com.skype.raider",
+            "com.microsoft.teams", "com.Slack", "kik.android", "com.facebook.kids",
+            "com.arattai.android", "com.bsb.hike"));
+
+    static boolean isMessaging(String pkg, boolean messageCategory) {
+        return KNOWN.contains(pkg) || messageCategory;
+    }
+
+    static boolean isMessaging(String pkg) {
+        return KNOWN.contains(pkg);
+    }
+
+    private MessagingApps() {}
+}

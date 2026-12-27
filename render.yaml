@@ -1,0 +1,22 @@
+# Family Monitor on Render's free plan, with its data kept in a private Vercel Blob store.
+services:
+  - type: web
+    name: family-monitor
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: cd render && npm ci --omit=dev
+    startCommand: node --disable-warning=ExperimentalWarning render/start.js
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_VERSION
+        value: 22.24.0
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      - key: SETUP_CODE
+        generateValue: true
+      - key: BACKUP_KEY
+        generateValue: true
+      - key: BLOB_READ_WRITE_TOKEN
+        sync: false
