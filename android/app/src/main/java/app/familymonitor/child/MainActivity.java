@@ -154,6 +154,23 @@ public final class MainActivity extends Activity {
                 }
             }));
         }
+        // Optional: silent screen viewing (no tap each time). Needs the one-time ADB grant.
+        boolean silent = Phone.canSilentCapture(this);
+        boolean overlay = Phone.canDrawOverlay(this);
+        box.addView(Ui.text(this, "Screen viewing", 18, true));
+        if (silent) {
+            box.addView(Ui.text(this, "\u2713  Silent mode on. Your parent can view the screen with no tap needed.", 16, false));
+            step(overlay, "Appear on top (keeps silent mode working after unlock)", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, self));
+                }
+            });
+        } else {
+            box.addView(Ui.text(this, "Screen viewing asks you to tap Allow once (again after each restart). To remove the tap completely, a parent runs this once from a computer with the phone connected by USB and Developer options on:", 15, false));
+            box.addView(Ui.text(this, "adb shell appops set --user 0 " + getPackageName() + " PROJECT_MEDIA allow", 14, true));
+            box.addView(Ui.text(this, "Then open this app again. Some Samsung One UI versions ignore or reset this; if the tap still appears, silent mode is not available on this phone.", 14, false));
+        }
         box.addView(Ui.text(this, "Connected to " + Store.get(this).server(), 14, false));
     }
 

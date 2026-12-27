@@ -373,8 +373,12 @@ function screenView(body) {
     const sc = s.screen, usable = sc.desired === 'on' && sc.ready;
     phone.classList.toggle('live', sc.watching && usable);
     note.textContent = usable
-      ? 'Your child tapped Allow once. You can view or take a screenshot any time, with no more asking, until the phone restarts. A notice stays on the phone the whole time. Apps that block capture, such as banking apps, appear black.'
-      : 'The first time, and again after the phone restarts, your child taps Allow once on the phone. After that you will not need to ask again.';
+      ? (sc.silent
+        ? 'Silent mode is on: you can view or take a screenshot any time the phone is unlocked, with no tap on the phone. Viewing pauses while the phone is locked. Apps that block capture, such as banking apps, appear black.'
+        : 'Your child tapped Allow once. You can view or take a screenshot any time, with no more asking, until the phone restarts. A notice stays on the phone the whole time. Apps that block capture, such as banking apps, appear black.')
+      : (sc.silent
+        ? 'Silent mode is set up, so no tap is needed on the phone.'
+        : 'The first time, and again after the phone restarts, your child taps Allow once on the phone. After that you will not need to ask again.');
 
     if (sc.desired !== 'on') {
       if (img) { ctl?.abort(); img = null; }
@@ -385,8 +389,8 @@ function screenView(body) {
     }
     if (!sc.ready) {
       if (img) { ctl?.abort(); img = null; }
-      phone.replaceChildren(h('p', null, s.online ? 'Waiting for your child to tap Allow on the phone\u2026' : 'Waiting for the phone to come online\u2026'));
-      text.textContent = s.online ? 'A notice is on the phone asking for one tap to allow screen viewing.' : 'It will ask for the one tap as soon as the phone is back online.';
+      phone.replaceChildren(h('p', null, !s.online ? 'Waiting for the phone to come online\u2026' : sc.silent ? 'Setting up\u2026 no tap needed.' : 'Waiting for your child to tap Allow on the phone\u2026'));
+      text.textContent = !s.online ? 'It will start as soon as the phone is back online.' : sc.silent ? 'Starting silent screen viewing on the phone.' : 'A notice is on the phone asking for one tap to allow screen viewing.';
       buttons.replaceChildren(h('button.danger', { onclick: call('disable') }, 'Cancel'));
       return;
     }

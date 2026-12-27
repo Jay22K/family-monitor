@@ -11,6 +11,7 @@ import android.content.pm.PackageManager;
 import android.os.BatteryManager;
 import android.os.PowerManager;
 import android.os.Process;
+import android.provider.Settings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -37,6 +38,21 @@ final class Phone {
         return c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName());
     }
 
+    /** True once the one-time ADB grant (appops PROJECT_MEDIA allow) is in place: capture needs no tap. */
+    static boolean canSilentCapture(Context c) {
+        try {
+            return c.getSystemService(AppOpsManager.class)
+                    .unsafeCheckOpNoThrow("android:project_media", Process.myUid(), c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Needed to start the capture prompt from the background (on unlock or boot) in silent mode. */
+    static boolean canDrawOverlay(Context c) {
+        return Settings.canDrawOverlays(c);
+    }
+
     static JSONObject status(Context c) throws JSONException {
         Intent b = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         JSONObject s = new JSONObject();
@@ -51,7 +67,8 @@ final class Phone {
                 .put("smsAccess", CallsAndSms.canReadSms(c))
                 .put("callAccess", CallsAndSms.canReadCalls(c))
                 .put("showNotices", canShowNotices(c))
-                .put("batteryUnrestricted", isBatteryUnrestricted(c));
+                .put("batteryUnrestricted", isBatteryUnrestricted(c))
+                .put("silentReady", canSilentCapture(c));
     }
 
     static String appName(Context c, String pkg) {

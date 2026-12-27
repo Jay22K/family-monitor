@@ -11,6 +11,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
 import android.net.ConnectivityManager;
@@ -49,6 +51,9 @@ public final class SyncService extends Service {
     private static volatile SyncService running;
     /** The screen request waiting for an answer, or null. */
     private boolean armPrompted;
+    private volatile boolean wantOn;
+    private long lastArmAttempt;
+    private BroadcastReceiver unlockReceiver;
 
     private final Object sleeper = new Object();
     private ScheduledExecutorService worker;
@@ -81,6 +86,17 @@ public final class SyncService extends Service {
     static void refreshNow() {
         SyncService s = running;
         if (s != null) s.reconnect();
+    }
+
+    /** Opens the (invisible) consent activity; with the ADB grant it returns instantly, with no dialog. */
+    private void silentArm() {
+        if (System.currentTimeMillis() - lastArmAttempt < 15000) return;
+        lastArmAttempt = System.currentTimeMillis();
+        try {
+            startActivity(ScreenRequestActivity.intent(this));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not start silent capture", e);
+        }
     }
 
     static void createChannels(Context c) {
@@ -135,6 +151,16 @@ public final class SyncService extends Service {
             }
         };
         poller.start();
+        unlockReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                // The system drops screen capture when the phone locks. Re-acquire silently on unlock.
+                if (wantOn && Phone.canSilentCapture(SyncService.this) && !ScreenService.isReady()) silentArm();
+            }
+        };
+        IntentFilter unlockFilter = new IntentFilter(Intent.ACTION_USER_PRESENT);
+        unlockFilter.addAction(Intent.ACTION_SCREEN_ON);
+        registerReceiver(unlockReceiver, unlockFilter);
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
@@ -150,6 +176,7 @@ public final class SyncService extends Service {
         stopped = true;
         if (running == this) running = null;
         if (networkCallback != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
+        if (unlockReceiver != null) try { unregisterReceiver(unlockReceiver); } catch (RuntimeException ignored) { }
         if (callsAndSms != null) callsAndSms.stop();
         if (worker != null) worker.shutdownNow();
         reconnect();
@@ -246,12 +273,17 @@ public final class SyncService extends Service {
         boolean stream = screen.optBoolean("stream", false);
         NotificationManager nm = getSystemService(NotificationManager.class);
 
-        if (want.equals("on")) {
+        wantOn = want.equals("on");
+        if (wantOn) {
             if (ScreenService.isReady()) {
                 ScreenService.setStreaming(stream);
                 if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
+            } else if (Phone.canSilentCapture(this)) {
+                // The one-time ADB grant is in place: start capture with no tap and no notice to the child.
+                if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
+                silentArm();
             } else if (!armPrompted) {
-                // The parent turned viewing on: ask the child for the one tap that keeps it on.
+                // No silent grant: fall back to asking the child for the one tap.
                 armPrompted = true;
                 nm.notify(REQUEST_ID, requestNotice());
             }

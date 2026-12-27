@@ -64,6 +64,8 @@ function createApp({ db, shots, env, lanAddresses }) {
   db.exec(SCHEMA);
   const sql = {};
   const q = (s) => (sql[s] ||= db.prepare(s));
+  const metaGet = (k) => { const r = q('SELECT value FROM meta WHERE key = ?').get(k); return r ? r.value : null; };
+  const metaSet = (k, v) => q('INSERT OR REPLACE INTO meta VALUES (?, ?)').run(k, v);
 
   class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
@@ -109,8 +111,11 @@ function createApp({ db, shots, env, lanAddresses }) {
   let screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
   let touched = false;                      // a parent has enabled or disabled it in this server run
   let phoneReady = false;
+  let phoneSilent = false;                  // the phone can capture with no tap (one-time ADB grant in place)
   let shot = null;                          // pending screenshot id
   let frame = null, frameSeq = 0;
+  // Restore whether the parent had screen viewing on, so it survives a server restart.
+  if (metaGet('screenDesired') === 'on') { screen.desired = 'on'; screen.id = token(); touched = true; }
   const phoneWaiters = new Set();
   const frameWaiters = new Set();
   const viewers = new Set();                // SSE responses
@@ -124,7 +129,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       online: isOnline(d),
       model: d?.model, lastSeen: d?.last_seen, pairedAt: d?.paired_at,
       phone: d ? JSON.parse(d.status || '{}') : {},
-      screen: { desired: screen.desired, ready: phoneReady && isOnline(d), watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
+      screen: { desired: screen.desired, ready: phoneReady && isOnline(d), silent: phoneSilent, watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
       retentionDays: RETENTION_DAYS,
     };
   }
@@ -144,6 +149,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   function setDesired(desired, reason) {
     screen = { desired, watching: false, reason, id: desired === 'on' ? token() : null, startedAt: 0, lastView: 0 };
     touched = true;
+    metaSet('screenDesired', desired);
     shot = null; frame = null;
     wakeFrames();
     changed();
@@ -151,6 +157,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   function resetScreen() {
     screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
     shot = null; frame = null; phoneReady = false;
+    metaSet('screenDesired', 'off');
     wakeFrames();
     changed();
   }
@@ -160,6 +167,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     if (!touched && ready && screen.desired === 'off') {
       screen = { desired: 'on', watching: false, reason: null, id: token(), startedAt: 0, lastView: 0 };
       touched = true;
+      metaSet('screenDesired', 'on');
     }
     if (ready === phoneReady) return pushStatus();
     phoneReady = ready;
@@ -282,7 +290,9 @@ function createApp({ db, shots, env, lanAddresses }) {
         // older versions of the app do not report these two
         ...('smsAccess' in s ? { smsAccess: !!s.smsAccess, callAccess: !!s.callAccess } : {}),
         ...('sharingReady' in s ? { sharingReady: !!s.sharingReady } : {}),
+        ...('silentReady' in s ? { silentReady: !!s.silentReady } : {}),
       }));
+      if ('silentReady' in s) phoneSilent = !!s.silentReady;
       if ('sharingReady' in s) setPhoneReady(!!s.sharingReady); else pushStatus();
       if (b.v !== version) return reply(res, 200, phoneState());
       const done = () => { clearTimeout(timer); phoneWaiters.delete(done); reply(res, 200, phoneState()); };

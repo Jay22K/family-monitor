@@ -60,6 +60,12 @@ The dashboard warns you if any of these is switched off later.
 
 ## What to expect
 
+- **Optional: silent screen viewing (no tap at all).** By default screen viewing asks your child to tap Allow once (and again after a restart). To remove that tap so you can view any time with nothing on the phone, connect the phone to a computer by USB with Developer options and USB debugging on (same as the install step), and run once:
+
+  `adb shell appops set --user 0 app.familymonitor.child PROJECT_MEDIA allow`
+
+  Then open the app and, under Screen viewing, turn on **Appear on top**. Important limits: some Samsung One UI versions ignore or reset this, so it may not work on your phone; live view pauses while the phone is locked (it resumes when unlocked); and Android still shows its own screen-cast icon while the screen is being viewed. These cannot be removed on a normal (non-rooted) phone.
+
 - **Screen viewing needs one tap on the phone.** The first time you turn it on, and again after the phone restarts, your child taps Allow once in Android's own dialog. After that you can view live or take screenshots any time without asking again, until the phone restarts. Android requires that first tap; no ordinary app can skip it. A notice stays on the phone the whole time it is on.
 - **The Chats tab groups messages by contact and group.** It shows incoming messages only, not your child's replies, photos or older chats.
 - **SMS and calls** cover the last 30 days at first, then everything new. One-time codes are hidden on the phone. RCS chats and picture messages are not included, and calls are never recorded.
