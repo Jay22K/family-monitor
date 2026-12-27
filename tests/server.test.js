@@ -91,6 +91,17 @@ test('notifications: stored once, searchable by text and date, paged', async () 
   assert.equal(await find({ from: noon - 5 * 86400000 - 1, to: noon - 5 * 86400000 + 1 }), 1);
   assert.equal(await find({ from: noon + 200000 }), 0);
 });
+test('chats: grouped by contact and group, in order, paged', async () => {
+  const m = (i, title, text) => ({ id: 'c' + i, pkg: 'chat.app', app: 'Chat', title, text, time: noon + i, messaging: true });
+  await phone('/device/events', { notifications: [m(1, 'Class 3B: Riya', 'one'), m(2, 'Class 3B: Dev', 'two'), m(3, 'Nani', 'three')] });
+  const mine = (await web('GET', '/api/chats')).body.chats.filter((c) => c.pkg === 'chat.app');
+  assert.deepEqual(mine.map((c) => [c.chat, c.count, c.text]), [['Nani', 1, 'three'], ['Class 3B', 2, 'two']]);
+  const get = async (o) => (await web('GET', '/api/chat?' + new URLSearchParams(o))).body;
+  assert.deepEqual((await get({ pkg: 'chat.app', chat: 'Class 3B' })).items.map((x) => x.text), ['one', 'two']);
+  const a = await get({ pkg: 'com.whatsapp', chat: 'Asha' }), b = await get({ pkg: 'com.whatsapp', chat: 'Asha', before: a.older });
+  assert.equal(a.items.at(-1).text, 'message 119'); assert.equal(a.items[0].text, 'message 70'); assert.equal(b.items.at(-1).text, 'message 69');
+  assert.equal((await fetch(B + '/api/chats')).status, 401);
+});
 test('activity: an open session grows, and days are cut at midnight', async () => {
   const day = new Date(noon).setHours(0, 0, 0, 0);
   const s = { pkg: 'com.whatsapp', app: 'WhatsApp', messaging: true, start: day - 600000 };

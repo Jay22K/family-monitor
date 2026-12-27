@@ -61,6 +61,7 @@ The dashboard warns you if any of these is switched off later.
 ## What to expect
 
 - **Screen sharing needs a yes on the phone every time.** Android requires this and no ordinary app can skip it. Sharing also ends when it is stopped on the phone, when nobody watches for a minute, or after 30 minutes. Recent Android versions end it when the phone locks.
+- **The Chats tab groups messages by contact and group.** It shows incoming messages only, not your child's replies, photos or older chats.
 - **Message text comes only from notifications.** Nothing appears for muted chats, for a chat that is already open, or if previews are hidden. Android 15 and newer may hide one-time codes.
 - **Some apps appear black** in screen sharing because they block capture.
 - **Your child can remove the app or switch off access.** The dashboard then shows the phone as offline or shows a warning.

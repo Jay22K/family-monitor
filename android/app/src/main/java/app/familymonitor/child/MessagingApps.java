@@ -26,5 +26,13 @@ final class MessagingApps {
         return KNOWN.contains(pkg);
     }
 
+    /**
+     * WhatsApp adds a changing count to group names, as in "Class 3B (4 messages)". Without this the same
+     * message would be stored again under each new count.
+     */
+    static String chatName(String title) {
+        return title.replaceFirst("\\s*\\(\\d+[^()]*\\)\\s*$", "").trim();
+    }
+
     private MessagingApps() {}
 }

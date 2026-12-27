@@ -65,7 +65,7 @@ public final class NotificationReader extends NotificationListenerService {
         if (raw == null || raw.length == 0) return false;
         List<Notification.MessagingStyle.Message> messages =
                 Notification.MessagingStyle.Message.getMessagesFromBundleArray(raw);
-        String chat = text(x, Notification.EXTRA_CONVERSATION_TITLE);
+        String chat = MessagingApps.chatName(text(x, Notification.EXTRA_CONVERSATION_TITLE));
         boolean any = false;
         for (Notification.MessagingStyle.Message m : messages) {
             if (m.getSenderPerson() == null) { // the phone owner's own reply, not an incoming message

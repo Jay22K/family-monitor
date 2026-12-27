@@ -17,6 +17,9 @@ public class ClientTest {
         check(bad("http://172.32.0.1").equals("refused") && bad("http://11.0.0.1").equals("refused"), "public IPs are refused over http");
         check(bad("ftp://x.com").equals("refused") && bad("").equals("refused") && bad("a b").equals("refused"), "nonsense is refused");
 
+        check(MessagingApps.chatName("Class 3B (4 messages)").equals("Class 3B") && MessagingApps.chatName("क्लास (4 नए मैसेज)").equals("क्लास")
+                && MessagingApps.chatName("Mum (home)").equals("Mum (home)"), "changing message counts are removed from group names");
+
         UsageSessions u = new UsageSessions();
         u.resumed("wa", "Home", 1000); u.paused("wa", "Home", 5000); u.resumed("wa", "Chat", 5100); u.paused("wa", "Home", 5200);
         u.paused("wa", "Chat", 9000); u.resumed("yt", "Main", 9050);

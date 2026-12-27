@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, taken_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
 
+const CHAT = "CASE WHEN instr(title, ': ') > 1 THEN substr(title, 1, instr(title, ': ') - 1) ELSE title END";
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const token = () => crypto.randomBytes(32).toString('base64url');
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
@@ -423,6 +424,25 @@ function createApp({ db, shots, env, lanAddresses }) {
       for (const r of q('SELECT pkg, app, messaging, posted_at FROM notifications WHERE posted_at >= ? AND posted_at < ? ORDER BY posted_at').all(from, to))
         get(r).notes.push(r.posted_at);
       reply(res, 200, { apps: [...apps.values()].sort((a, b) => b.ms - a.ms || b.notes.length - a.notes.length) });
+    },
+    // Messages from chat notifications, grouped by contact or group. Group titles arrive as "Group: Sender".
+    async 'GET /api/chats'(req, res) {
+      reply(res, 200, { chats: q(`SELECT n.pkg, n.app, c.chat, c.count, n.title, n.text, n.posted_at AS time FROM
+        (SELECT pkg, ${CHAT} AS chat, count(*) AS count, max(posted_at) AS latest FROM notifications
+          WHERE messaging = 1 AND title <> '' GROUP BY 1, 2) c
+        JOIN notifications n ON n.id = (SELECT id FROM notifications WHERE messaging = 1 AND pkg = c.pkg AND posted_at = c.latest AND ${CHAT} = c.chat LIMIT 1)
+        ORDER BY c.latest DESC LIMIT 200`).all() });
+    },
+    async 'GET /api/chat'(req, res, url) {
+      const p = url.searchParams, args = [p.get('pkg') || '', p.get('chat') || ''];
+      const cur = /^(\d+)_(.+)$/.exec(p.get('before') || '');
+      if (cur) args.push(+cur[1], +cur[1], cur[2]);
+      const rows = q(`SELECT id, title, text, posted_at AS time FROM notifications
+        WHERE messaging = 1 AND pkg = ? AND ${CHAT} = ? ${cur ? 'AND (posted_at < ? OR (posted_at = ? AND id < ?))' : ''}
+        ORDER BY posted_at DESC, id DESC LIMIT 51`).all(...args);
+      const more = rows.length > 50;
+      if (more) rows.pop();
+      reply(res, 200, { items: rows.reverse(), older: more ? rows[0].time + '_' + rows[0].id : null });
     },
     async 'GET /api/apps'(req, res) {
       reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications GROUP BY pkg ORDER BY app COLLATE NOCASE').all() });

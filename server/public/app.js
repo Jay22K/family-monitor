@@ -95,7 +95,7 @@ function gate(setup) {
 }
 
 // ---------- shell ----------
-const VIEWS = { notifications: 'Notifications', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
+const VIEWS = { notifications: 'Notifications', chats: 'Chats', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
 function openDashboard() {
   const head = h('.who'), warn = h('div'), body = h('main');
   const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
@@ -103,7 +103,7 @@ function openDashboard() {
     leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
     for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
     body.replaceChildren();
-    ({ notifications: notificationsView, messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
+    ({ notifications: notificationsView, chats: chatsView, messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
     h('header', null, h('img', { src: '/icon.svg', alt: '' }), head,
@@ -188,6 +188,56 @@ function notificationsView(body) {
   load();
   const live = debounce(() => { if (window.scrollY < 300) load(); else toast('New notifications arrived. Scroll up to see them.'); }, 400);
   refresh = (what) => { if (what === 'notifications' && (allDays || day === midnight(Date.now()))) live(); };
+}
+
+// ---------- chats ----------
+function chatsView(body) {
+  const list = h('.card.list.chatlist'), thread = h('.card.thread'), wrap = h('.chats', null, list, thread);
+  let open = null, run = 0;
+  body.append(wrap, h('p.soft.small.chatnote', null, 'These are the messages that arrived as notifications. Replies your child sends, photos, muted chats and chats already open on the phone do not appear here. WhatsApp itself is never opened.'));
+  const same = (a, b) => a && b && a.pkg === b.pkg && a.chat === b.chat;
+  const when = (t) => (midnight(t) === midnight(Date.now()) ? clock(t) : new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }));
+
+  async function loadList() {
+    const { chats } = await api('GET', '/api/chats');
+    list.replaceChildren(...chats.map((c) => h('button.chat', { 'data-key': c.pkg + ' ' + c.chat, 'aria-current': same(c, open) ? 'true' : null, onclick: act(() => show(c)) },
+      h('span.name', null, c.chat), h('time.small.soft', null, when(c.time)),
+      h('span.last.small.soft', null, (c.title !== c.chat ? c.title.slice(c.chat.length + 2) + ': ' : '') + (c.text || 'No text shown')),
+      h('span.tag', null, c.app))));
+    if (!chats.length) list.append(h('.empty', null, 'No messages yet. They appear here as they arrive on the phone.'));
+    return chats;
+  }
+  async function show(c, before) {
+    const mine = ++run;
+    const r = await api('GET', '/api/chat?' + new URLSearchParams({ pkg: c.pkg, chat: c.chat, ...(before ? { before } : {}) }));
+    if (mine !== run) return;
+    const fresh = !same(c, open);
+    open = c; wrap.classList.add('open');
+    for (const b of list.children) b.toggleAttribute('aria-current', b.dataset.key === c.pkg + ' ' + c.chat);
+    let last = null;
+    const bubbles = r.items.flatMap((m) => {
+      const d = midnight(m.time), head = d !== last ? h('.daymark.small.soft', null, dayName(d)) : null; last = d;
+      const who = m.title !== c.chat ? m.title.slice(c.chat.length + 2) : '';
+      return [head, h('.bubble', null, who && h('b.small', null, who), h('.text', null, m.text || 'No text shown'), h('time.small.soft', null, clock(m.time)))].filter(Boolean);
+    });
+    const older = r.older && h('button.link.older', { onclick: act(() => show(c, r.older)) }, 'Show older messages');
+    if (before) {
+      const box = thread.querySelector('.messages'), h0 = box.scrollHeight;
+      box.querySelector('.older')?.remove(); box.prepend(...[older, ...bubbles].filter(Boolean)); box.scrollTop += box.scrollHeight - h0;
+      return;
+    }
+    const old = thread.querySelector('.messages'), atEnd = fresh || !old || old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+    if (!fresh && !atEnd) return toast('New messages arrived in this chat.');
+    const box = h('.messages', { tabIndex: 0 }, older, bubbles);
+    thread.replaceChildren(h('.threadhead', null, h('button.link.back', { onclick: () => { open = null; wrap.classList.remove('open'); thread.replaceChildren(hint()); loadList().catch(() => {}); } }, '‹ Chats'), h('b', null, c.chat), h('span.small.soft', null, c.app)), box);
+    box.scrollTop = box.scrollHeight;
+  }
+  const hint = () => h('.empty', null, 'Choose a chat to read its messages.');
+  thread.append(hint());
+  const load = async () => { try { await loadList(); if (open) { await show(open); await loadList(); } } catch (e) { toast(e.message); } };
+  load();
+  const live = debounce(load, 400);
+  refresh = (what, items) => { if (what === 'notifications' && items.some((n) => n.messaging)) live(); };
 }
 
 // ---------- activity ----------
