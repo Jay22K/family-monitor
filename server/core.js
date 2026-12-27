@@ -124,7 +124,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       online: isOnline(d),
       model: d?.model, lastSeen: d?.last_seen, pairedAt: d?.paired_at,
       phone: d ? JSON.parse(d.status || '{}') : {},
-      screen: { desired: screen.desired, ready: phoneReady, watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
+      screen: { desired: screen.desired, ready: phoneReady && isOnline(d), watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
       retentionDays: RETENTION_DAYS,
     };
   }

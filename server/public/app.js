@@ -370,40 +370,40 @@ function screenView(body) {
   const call = (what, msg) => act(async () => { await api('POST', '/api/screen/' + what); if (msg) toast(msg); });
 
   function draw(s) {
-    const sc = s.screen;
-    phone.classList.toggle('live', sc.watching && sc.ready);
-    note.textContent = sc.ready
+    const sc = s.screen, usable = sc.desired === 'on' && sc.ready;
+    phone.classList.toggle('live', sc.watching && usable);
+    note.textContent = usable
       ? 'Your child tapped Allow once. You can view or take a screenshot any time, with no more asking, until the phone restarts. A notice stays on the phone the whole time. Apps that block capture, such as banking apps, appear black.'
       : 'The first time, and again after the phone restarts, your child taps Allow once on the phone. After that you will not need to ask again.';
 
-    if (!sc.ready) {
+    if (sc.desired !== 'on') {
       if (img) { ctl?.abort(); img = null; }
-      if (sc.desired === 'on') {
-        phone.replaceChildren(h('p', null, s.online ? 'Waiting for your child to tap Allow on the phone…' : 'Waiting for the phone to come online…'));
-        text.textContent = 'A notice is on the phone asking for one tap to allow screen viewing.';
-        buttons.replaceChildren(h('button.danger', { onclick: call('disable') }, 'Cancel'));
-      } else {
-        phone.replaceChildren(h('p', null, 'Screen viewing is off'));
-        text.textContent = !s.online ? 'The phone is offline. You can still turn this on; it will ask as soon as the phone is back.' : ENDINGS[sc.reason] || 'Turn this on to see the phone’s screen whenever you want.';
-        buttons.replaceChildren(h('button.main', { onclick: call('enable') }, 'Turn on screen viewing'));
-      }
+      phone.replaceChildren(h('p', null, 'Screen viewing is off'));
+      text.textContent = !s.online ? 'The phone is offline. You can still turn this on; it will ask as soon as the phone is back.' : ENDINGS[sc.reason] || 'Turn this on to see the phone\u2019s screen whenever you want.';
+      buttons.replaceChildren(h('button.main', { onclick: call('enable') }, 'Turn on screen viewing'));
       return;
     }
-    // Ready: the permission is held on the phone.
-    const controls = [
-      h('button.main', { onclick: call('shot'), disabled: sc.shotPending }, sc.shotPending ? 'Taking screenshot…' : 'Take screenshot'),
+    if (!sc.ready) {
+      if (img) { ctl?.abort(); img = null; }
+      phone.replaceChildren(h('p', null, s.online ? 'Waiting for your child to tap Allow on the phone\u2026' : 'Waiting for the phone to come online\u2026'));
+      text.textContent = s.online ? 'A notice is on the phone asking for one tap to allow screen viewing.' : 'It will ask for the one tap as soon as the phone is back online.';
+      buttons.replaceChildren(h('button.danger', { onclick: call('disable') }, 'Cancel'));
+      return;
+    }
+    // Ready: the permission is held on the phone, so no more asking.
+    buttons.replaceChildren(
+      h('button.main', { onclick: call('shot'), disabled: sc.shotPending }, sc.shotPending ? 'Taking screenshot\u2026' : 'Take screenshot'),
       sc.watching ? h('button', { onclick: () => stopWatch() }, 'Stop viewing') : h('button', { onclick: call('watch') }, 'View live'),
       h('button.danger', { onclick: call('disable') }, 'Turn off'),
-    ];
-    buttons.replaceChildren(...controls);
+    );
     if (sc.watching) {
       text.textContent = 'Viewing live.';
-      if (!img) phone.replaceChildren(h('p', null, 'Waiting for the first picture…'));
+      if (!img) phone.replaceChildren(h('p', null, 'Waiting for the first picture\u2026'));
       watch();
     } else {
       if (img) { ctl?.abort(); img = null; }
       phone.replaceChildren(h('p', null, 'Ready. Choose an option on the right.'));
-      text.textContent = 'Screen viewing is ready on the phone.';
+      text.textContent = 'Screen viewing is ready. Turning off needs one Allow tap next time.';
     }
   }
   async function loadShots() {
