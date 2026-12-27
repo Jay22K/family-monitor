@@ -238,7 +238,7 @@ function logView(body, kind) {
 function chatsView(body) {
   const list = h('.card.list.chatlist'), thread = h('.card.thread'), wrap = h('.chats', null, list, thread);
   let open = null, run = 0;
-  body.append(wrap, h('p.soft.small.chatnote', null, 'These are the messages that arrived as notifications. Replies your child sends, photos, muted chats and chats already open on the phone do not appear here. WhatsApp itself is never opened.'));
+  body.append(wrap, h('p.soft.small.chatnote', null, 'These are the messages that arrived as notifications: incoming only, no replies he sends, no photos, and nothing from muted or already-open chats. WhatsApp itself is never opened. To read full conversations (both sides, with history), link his WhatsApp to a spare phone you keep using WhatsApp\u2019s own Companion Mode \u2014 steps are in the README.'));
   const same = (a, b) => a && b && a.pkg === b.pkg && a.chat === b.chat;
   const when = (t) => (midnight(t) === midnight(Date.now()) ? clock(t) : new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }));
 
