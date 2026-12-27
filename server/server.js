@@ -54,8 +54,11 @@ const PAGES = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/FamilyMonitor.apk': ['FamilyMonitor.apk', 'application/vnd.android.package-archive'],
 };
 const server = http.createServer((req, res) => {
+  // A short address that is easy to type on the phone.
+  if (req.method === 'GET' && req.url.split('?')[0] === '/app') return res.writeHead(302, { Location: '/FamilyMonitor.apk' }).end();
   const page = req.method === 'GET' && Object.hasOwn(PAGES, req.url.split('?')[0]) && PAGES[req.url.split('?')[0]];
   if (!page) return app.listener(req, res);
   res.writeHead(200, { ...HEADERS_FOR_PAGES, 'Content-Type': page[1] });

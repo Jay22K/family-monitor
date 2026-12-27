@@ -88,6 +88,8 @@ details ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 220px; font
 
 .gate { max-width: 400px; margin: 9vh auto; padding: 0 16px; }
 .gate img { width: 52px; margin-bottom: 12px; }
+a { color: var(--blue); }
+.download { text-align: center; margin-top: 16px; }
 form { display: grid; gap: 14px; margin-top: 16px; }
 label.field { display: grid; gap: 5px; font-size: .9rem; font-weight: 600; }
 label.field input { font-weight: 400; }

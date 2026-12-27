@@ -59,6 +59,12 @@ test('everything private refuses strangers and forged requests', async () => {
   assert.equal((await fetch(B + '/../server.js')).status, 404);
   assert.equal((await fetch(B + '/data/monitor.db')).status, 404);
 });
+test('the app can be downloaded without signing in', async () => {
+  const r = await fetch(B + '/app');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type'), /android\.package-archive/);
+  assert.ok(Buffer.from(await r.arrayBuffer()).equals(fs.readFileSync(path.join(__dirname, '../server/public/FamilyMonitor.apk'))));
+});
 test('pairing code works once', async () => {
   const code = (await web('POST', '/api/pair-code')).body.code;
   assert.equal((await phone('/device/pair', { code: 'AAAAAAAA', model: 'x' }, 'none')).status, 403);

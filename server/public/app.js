@@ -90,7 +90,8 @@ function gate(setup) {
   root.replaceChildren(h('main.gate', null, h('.card', null,
     h('img', { src: '/icon.svg', alt: '' }),
     h('h1', null, setup ? 'Create the parent login' : 'Family Monitor'),
-    setup && h('p.soft.small', null, 'Use at least 10 characters. Only one parent login exists.'), form)));
+    setup && h('p.soft.small', null, 'Use at least 10 characters. Only one parent login exists.'), form),
+    h('p.small.download', null, 'On your child’s phone? ', h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'))));
 }
 
 // ---------- shell ----------
@@ -314,11 +315,12 @@ function phoneView(body) {
   function draw() {
     box.replaceChildren(
       h('.card', null, h('h2', null, status.paired ? 'Reconnect or replace the phone' : 'Connect the phone'),
-        h('ol', null, h('li', null, 'Install the Family Monitor app on your child’s phone and open it.'),
+        h('ol', null, h('li', null, 'On your child’s phone, open ', h('b', null, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. The app downloads. Install it and open it.'),
           h('li', null, 'Enter this address: ', h('b', null, address())),
           h('li', null, 'Enter a pairing code from the button below.')),
         shown ? h('div', null, h('.code', null, shown.code.slice(0, 4) + '-' + shown.code.slice(4)), h('p.small.soft', null, `Works once, until ${clock(shown.expires)}.`)) : null,
         h('button' + (status.paired ? '' : '.main'), { onclick: getCode }, shown ? 'Get a new code' : 'Get pairing code'),
+        h('p.small', null, h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'), h('span.soft', null, ' on this device, to copy it to the phone or install it over USB.')),
         status.paired && h('p.small.soft', null, 'Pairing again keeps the history and disconnects the old app.')),
       h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${status.retentionDays} days are deleted automatically.`),
         status.paired && h('button.danger', { onclick: act(async () => {

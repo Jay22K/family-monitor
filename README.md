@@ -41,11 +41,13 @@ Use this instead of section 1 if you prefer Render. `render.yaml` describes the 
 
 ## 3. Install the app on the Galaxy S24
 
-Install over USB. In India, Google Play Protect can block apps that ask for notification access when they are opened from a browser, chat or file manager.
+**The easy way:** on the phone, open your dashboard address followed by `/app`, then open the downloaded file. Turn off Auto Blocker first (step 1 below).
+
+**If the phone blocks it,** install over USB. In India, Google Play Protect can block apps that ask for notification access when they are opened from a browser, chat or file manager.
 
 1. On the phone: **Settings > Security and privacy > Auto Blocker**, turn it off.
 2. **Settings > About phone > Software information**, tap **Build number** seven times. Then in **Settings > Developer options**, turn on **USB debugging**.
-3. On the computer, get Google's [Platform Tools](https://developer.android.com/tools/releases/platform-tools), connect the cable, accept the prompt on the phone, and run `adb install FamilyMonitor.apk`.
+3. On the computer, get Google's [Platform Tools](https://developer.android.com/tools/releases/platform-tools), connect the cable, accept the prompt on the phone, and run `adb install FamilyMonitor.apk` (the file is in `server/public`).
 4. Afterwards, turn **USB debugging** off and **Auto Blocker** back on.
 
 ## 4. Pair and switch on access
