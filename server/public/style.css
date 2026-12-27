@@ -58,6 +58,7 @@ nav button[aria-current=page] { color: var(--ink); font-weight: 600; border-colo
 .note .title { font-weight: 600; overflow-wrap: anywhere; }
 .note .text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .tag { background: var(--tint); color: var(--ink); border-radius: 5px; padding: 1px 6px; margin-left: 6px; font-size: .78rem; }
+.tag.first { margin: 0 8px 0 0; } .tag.missed { background: var(--orange-bg); color: var(--orange); }
 .empty { padding: 36px 18px; text-align: center; color: var(--soft); }
 .more { display: block; margin: 14px auto 0; }
 

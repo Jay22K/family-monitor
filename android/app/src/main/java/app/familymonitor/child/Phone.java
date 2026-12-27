@@ -48,6 +48,8 @@ final class Phone {
         return s.put("screenOn", c.getSystemService(PowerManager.class).isInteractive())
                 .put("notificationAccess", canReadNotifications(c))
                 .put("usageAccess", canReadUsage(c))
+                .put("smsAccess", CallsAndSms.canReadSms(c))
+                .put("callAccess", CallsAndSms.canReadCalls(c))
                 .put("showNotices", canShowNotices(c))
                 .put("batteryUnrestricted", isBatteryUnrestricted(c));
     }

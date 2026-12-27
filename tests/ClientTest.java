@@ -20,6 +20,11 @@ public class ClientTest {
         check(MessagingApps.chatName("Class 3B (4 messages)").equals("Class 3B") && MessagingApps.chatName("क्लास (4 नए मैसेज)").equals("क्लास")
                 && MessagingApps.chatName("Mum (home)").equals("Mum (home)"), "changing message counts are removed from group names");
 
+        check(Codes.hide("123456 is your OTP for Rs 2,500.00. Do not share").equals("•••• is your OTP for Rs 2,500.00. Do not share")
+                && Codes.hide("G-482913 is your Google verification code").equals("G-•••• is your Google verification code")
+                && Codes.hide("आपका ओटीपी 4821 है").equals("आपका ओटीपी •••• है"), "one-time codes are hidden");
+        check(Codes.hide("Meet at 1600, call 9876543210").equals("Meet at 1600, call 9876543210"), "ordinary messages are unchanged");
+
         UsageSessions u = new UsageSessions();
         u.resumed("wa", "Home", 1000); u.paused("wa", "Home", 5000); u.resumed("wa", "Chat", 5100); u.paused("wa", "Home", 5200);
         u.paused("wa", "Chat", 9000); u.resumed("yt", "Main", 9050);

@@ -22,6 +22,10 @@ final class MessagingApps {
         return KNOWN.contains(pkg) || messageCategory;
     }
 
+    static boolean isSms(String pkg) {
+        return pkg.equals("com.samsung.android.messaging") || pkg.equals("com.google.android.apps.messaging");
+    }
+
     static boolean isMessaging(String pkg) {
         return KNOWN.contains(pkg);
     }

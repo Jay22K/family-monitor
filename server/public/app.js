@@ -95,7 +95,7 @@ function gate(setup) {
 }
 
 // ---------- shell ----------
-const VIEWS = { notifications: 'Notifications', chats: 'Chats', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
+const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
 function openDashboard() {
   const head = h('.who'), warn = h('div'), body = h('main');
   const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
@@ -103,7 +103,7 @@ function openDashboard() {
     leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
     for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
     body.replaceChildren();
-    ({ notifications: notificationsView, chats: chatsView, messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
+    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
     h('header', null, h('img', { src: '/icon.svg', alt: '' }), head,
@@ -123,6 +123,8 @@ function openDashboard() {
     const missing = status.paired && 'notificationAccess' in p ? [
       !p.notificationAccess && 'Notification access is off, so no notifications are recorded.',
       !p.usageAccess && 'Usage access is off, so app activity is not recorded.',
+      p.smsAccess === false && 'SMS access is off, so SMS messages are not recorded.',
+      p.callAccess === false && 'Call log access is off, so calls are not recorded.',
       !p.showNotices && 'The app cannot show notices, so your child will not see screen requests.',
       !p.batteryUnrestricted && 'Battery use is restricted, so the phone may drop offline.'].filter(Boolean) : [];
     warn.replaceChildren(...(missing.length ? [h('.warn', null, h('b', null, 'Fix these in the app on the phone'), h('ul', null, missing.map((m) => h('li', null, m))))] : []));
@@ -130,7 +132,7 @@ function openDashboard() {
     else onStatus(status);
   });
   events.addEventListener('notifications', (e) => refresh('notifications', JSON.parse(e.data)));
-  for (const name of ['usage', 'screenshot', 'paired']) events.addEventListener(name, () => refresh(name));
+  for (const name of ['usage', 'sms', 'calls', 'screenshot', 'paired']) events.addEventListener(name, () => refresh(name));
   events.onerror = () => {
     head.querySelector('.state')?.replaceChildren(h('span.dot'), 'Connection to the server lost, retrying');
     if (events?.readyState === EventSource.CLOSED) start();
@@ -188,6 +190,48 @@ function notificationsView(body) {
   load();
   const live = debounce(() => { if (window.scrollY < 300) load(); else toast('New notifications arrived. Scroll up to see them.'); }, 400);
   refresh = (what) => { if (what === 'notifications' && (allDays || day === midnight(Date.now()))) live(); };
+}
+
+// ---------- SMS and calls ----------
+const person = (r) => [h('.title', null, r.name || r.number || 'Private number'), r.name && r.number && h('.app', null, r.number)];
+const talkTime = (s) => (s < 60 ? `${s} sec` : `${Math.floor(s / 60)} min ${s % 60} sec`);
+const CALL_NAMES = { incoming: 'Incoming', outgoing: 'Outgoing', missed: 'Missed', rejected: 'Declined', blocked: 'Blocked' };
+const SMS = {
+  id: 'sms', hint: 'Search name, number or text', none: 'No SMS',
+  note: 'One-time codes are hidden on the phone before anything is sent here. Picture messages and RCS chats are not in the phone’s SMS list, so they do not appear.',
+  row: (r) => [person(r), h('.text', null, r.sent ? h('span.tag.first', null, 'Sent') : null, r.text || 'No text')],
+};
+const CALLS = {
+  id: 'calls', hint: 'Search name or number', none: 'No calls',
+  note: 'Phone calls only. WhatsApp calls show under Notifications when they ring. Calls are never recorded or listened to.',
+  row: (r) => [person(r), h('.text', null, h('span.tag.first' + (r.kind === 'missed' ? '.missed' : ''), null, CALL_NAMES[r.kind]), r.seconds > 0 ? talkTime(r.seconds) : 'Not answered')],
+};
+function logView(body, kind) {
+  const search = h('input.grow', { type: 'search', placeholder: kind.hint, 'aria-label': kind.hint, oninput: debounce(() => load(), 250) });
+  const list = h('.card.list'), more = h('button.more', { hidden: true, onclick: act(() => load(true)) }, 'Show older');
+  let next = null, run = 0, lastDay = null;
+  body.append(h('.bar', null, search, dayPicker(() => load(), true)), list, more, h('p.soft.small.chatnote', null, kind.note));
+  async function load(older) {
+    const mine = ++run, p = new URLSearchParams({ q: search.value });
+    if (!allDays) { p.set('from', day); p.set('to', addDays(day, 1)); }
+    if (older && next) p.set('before', next);
+    try {
+      const r = await api('GET', `/api/${kind.id}?` + p);
+      if (mine !== run) return;
+      if (!older) { list.replaceChildren(); lastDay = null; }
+      for (const x of r.items) {
+        const d = midnight(x.time);
+        if (allDays && d !== lastDay) list.append(h('.dayhead', null, dayName(d)));
+        lastDay = d;
+        list.append(h('article.note', null, h('time', { dateTime: new Date(x.time).toISOString() }, clock(x.time)), h('div', null, kind.row(x).flat())));
+      }
+      if (!list.children.length) list.append(h('.empty', null, kind.none + (search.value ? ' match.' : allDays ? ' recorded yet.' : ' on this day.')));
+      next = r.next; more.hidden = !next;
+    } catch (e) { if (mine === run) toast(e.message); }
+  }
+  load();
+  const live = debounce(() => { if (window.scrollY < 300) load(); }, 400);
+  refresh = (what) => { if (what === kind.id && (allDays || day === midnight(Date.now()))) live(); };
 }
 
 // ---------- chats ----------
@@ -374,7 +418,7 @@ function phoneView(body) {
         status.paired && h('p.small.soft', null, 'Pairing again keeps the history and disconnects the old app.')),
       h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${status.retentionDays} days are deleted automatically.`),
         status.paired && h('button.danger', { onclick: act(async () => {
-          if (!confirm('Remove this phone and permanently delete all notifications, activity and screenshots?')) return;
+          if (!confirm('Remove this phone and permanently delete all notifications, SMS, calls, activity and screenshots?')) return;
           await api('DELETE', '/api/device'); shown = null; toast('Phone removed and history deleted');
         }) }, 'Remove phone and delete all history')));
   }

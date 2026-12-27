@@ -69,6 +69,15 @@ final class Store extends SQLiteOpenHelper {
         prefs.edit().putLong("usageFrom", t).apply();
     }
 
+    /** The last call or SMS already read. */
+    long mark(String name) {
+        return prefs.getLong("mark." + name, 0);
+    }
+
+    void setMark(String name, long id) {
+        prefs.edit().putLong("mark." + name, id).apply();
+    }
+
     synchronized void enqueue(String kind, String id, JSONObject body) {
         if (!isPaired()) return;
         ContentValues v = new ContentValues();
@@ -89,16 +98,19 @@ final class Store extends SQLiteOpenHelper {
         Batch b = new Batch();
         JSONArray notifications = new JSONArray();
         JSONArray usage = new JSONArray();
+        JSONArray sms = new JSONArray();
+        JSONArray calls = new JSONArray();
         Cursor c = getReadableDatabase().rawQuery("SELECT seq, kind, body FROM queue ORDER BY seq LIMIT 100", null);
         try {
             while (c.moveToNext()) {
                 b.rows.add(c.getLong(0));
-                (c.getString(1).equals("usage") ? usage : notifications).put(new JSONObject(c.getString(2)));
+                String kind = c.getString(1);
+                (kind.equals("usage") ? usage : kind.equals("sms") ? sms : kind.equals("call") ? calls : notifications).put(new JSONObject(c.getString(2)));
             }
         } finally {
             c.close();
         }
-        b.body.put("notifications", notifications).put("usage", usage);
+        b.body.put("notifications", notifications).put("usage", usage).put("sms", sms).put("calls", calls);
         return b;
     }
 

@@ -12,9 +12,12 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.database.ContentObserver;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -55,6 +58,7 @@ public final class SyncService extends Service {
     private long backoff = 1000;
     private String handledShot;
     private Set<String> ignoredApps;
+    private CallsAndSms callsAndSms;
     private ConnectivityManager.NetworkCallback networkCallback;
     private PowerManager.WakeLock wakeLock;
 
@@ -116,6 +120,12 @@ public final class SyncService extends Service {
     private void begin() {
         running = this;
         api = Store.get(this).api();
+        callsAndSms = new CallsAndSms(this, new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean self) {
+                SyncService.this.run(collectAndUpload);
+            }
+        });
         worker = Executors.newSingleThreadScheduledExecutor();
         worker.scheduleWithFixedDelay(collectAndUpload, 0, 60, TimeUnit.SECONDS);
         poller = new Thread("poll") {
@@ -140,6 +150,7 @@ public final class SyncService extends Service {
         stopped = true;
         if (running == this) running = null;
         if (networkCallback != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
+        if (callsAndSms != null) callsAndSms.stop();
         if (worker != null) worker.shutdownNow();
         reconnect();
         getSystemService(NotificationManager.class).cancel(REQUEST_ID);
@@ -151,7 +162,7 @@ public final class SyncService extends Service {
                 .setSmallIcon(R.drawable.ic_notice)
                 .setColor(getColor(R.color.brand))
                 .setContentTitle("Family Monitor is on")
-                .setContentText("Your parent can see your notifications and app use.")
+                .setContentText("Your parent can see your notifications, app use, calls and SMS.")
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 .setOngoing(true).setShowWhen(false).build();
@@ -311,6 +322,11 @@ public final class SyncService extends Service {
                 if (Phone.canReadUsage(SyncService.this)) collectUsage();
             } catch (Exception e) {
                 Log.e(TAG, "Could not read app usage", e);
+            }
+            try {
+                callsAndSms.collect();
+            } catch (Exception e) {
+                Log.e(TAG, "Could not read calls or SMS", e);
             }
             upload.run();
         }

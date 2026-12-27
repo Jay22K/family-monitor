@@ -102,6 +102,18 @@ test('chats: grouped by contact and group, in order, paged', async () => {
   assert.equal(a.items.at(-1).text, 'message 119'); assert.equal(a.items[0].text, 'message 70'); assert.equal(b.items.at(-1).text, 'message 69');
   assert.equal((await fetch(B + '/api/chats')).status, 401);
 });
+test('sms and calls: stored once, searchable, by date', async () => {
+  const sms = [{ id: 's1', number: '+919800000001', name: 'Papa', text: 'Reached?', sent: false, time: noon }, { id: 's2', number: '+919800000001', name: 'Papa', text: 'Yes', sent: true, time: noon + 1 }];
+  const calls = [{ id: 'k1', number: '+919800000002', name: '', kind: 'missed', seconds: 0, time: noon }, { id: 'k2', number: '', name: '', kind: 'odd', seconds: 5, time: noon + 86400000 }];
+  for (let i = 0; i < 2; i++) assert.equal((await phone('/device/events', { sms, calls })).status, 200);
+  const get = async (u, o = {}) => (await web('GET', u + '?' + new URLSearchParams(o))).body.items;
+  assert.deepEqual((await get('/api/sms')).map((x) => [x.text, x.sent]), [['Yes', 1], ['Reached?', 0]]);
+  assert.equal((await get('/api/sms', { q: 'papa reached' })).length, 1);
+  assert.equal((await get('/api/calls')).length, 2);
+  assert.equal((await get('/api/calls', { q: '0002' }))[0].kind, 'missed');
+  assert.equal((await get('/api/calls', { from: noon, to: noon + 1 })).length, 1);
+  for (const u of ['/api/sms', '/api/calls']) assert.equal((await fetch(B + u)).status, 401);
+});
 test('activity: an open session grows, and days are cut at midnight', async () => {
   const day = new Date(noon).setHours(0, 0, 0, 0);
   const s = { pkg: 'com.whatsapp', app: 'WhatsApp', messaging: true, start: day - 600000 };
@@ -183,5 +195,5 @@ test('sign out ends the session; repeated wrong passwords are blocked', async ()
 test('removing the phone deletes everything and locks it out', async () => {
   assert.equal((await web('DELETE', '/api/device')).status, 200);
   assert.equal((await phone('/device/poll', { v: 0 })).status, 401);
-  assert.equal((await web('GET', '/api/notifications')).body.items.length, 0);
+  for (const u of ['notifications', 'sms', 'calls']) assert.equal((await web('GET', '/api/' + u)).body.items.length, 0);
 });

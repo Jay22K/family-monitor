@@ -86,6 +86,7 @@ public final class NotificationReader extends NotificationListenerService {
 
     private void save(StatusBarNotification s, String title, String body, long time, String scope) {
         String pkg = s.getPackageName();
+        if (MessagingApps.isSms(pkg) || !MessagingApps.isMessaging(pkg)) body = Codes.hide(body);
         boolean message = Notification.CATEGORY_MESSAGE.equals(s.getNotification().category);
         String id = UUID.nameUUIDFromBytes((scope + "\n" + time + "\n" + title + "\n" + body)
                 .getBytes(Charset.forName("UTF-8"))).toString();

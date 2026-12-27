@@ -124,22 +124,14 @@ public final class MainActivity extends Activity {
         boolean notices = Phone.canShowNotices(this);
         boolean reader = Phone.canReadNotifications(this);
         boolean usage = Phone.canReadUsage(this);
+        boolean sms = CallsAndSms.canReadSms(this);
+        boolean calls = CallsAndSms.canReadCalls(this);
         boolean battery = Phone.isBatteryUnrestricted(this);
         final Uri self = Uri.parse("package:" + getPackageName());
 
-        box.addView(Ui.text(this, notices && reader && usage && battery ? "Setup is complete" : "Setup: turn these on", 18, true));
-        step(notices, "Show notices", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        || getPreferences(MODE_PRIVATE).getInt("asked", 0) >= 2) {
-                    open(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
-                } else {
-                    getPreferences(MODE_PRIVATE).edit().putInt("asked", getPreferences(MODE_PRIVATE).getInt("asked", 0) + 1).apply();
-                    requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-                }
-            }
-        });
+        box.addView(Ui.text(this, notices && reader && usage && battery && sms && calls ? "Setup is complete" : "Setup: turn these on", 18, true));
+        step(notices, "Show notices", askFor(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()), Manifest.permission.POST_NOTIFICATIONS));
         step(reader, "Notification access", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -160,7 +152,10 @@ public final class MainActivity extends Activity {
                 open(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, self));
             }
         });
-        if (!reader || !usage) {
+        Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self);
+        step(sms, "SMS", askFor(info, Manifest.permission.READ_SMS, Manifest.permission.READ_CONTACTS));
+        step(calls, "Call log", askFor(info, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS));
+        if (!reader || !usage || !sms || !calls) {
             box.addView(Ui.text(this, "If Android says a setting is restricted: open App info below, tap the three dots at the top right, choose “Allow restricted settings”, then try again.", 14, false));
             box.addView(Ui.button(this, "Open App info", new View.OnClickListener() {
                 @Override
@@ -172,12 +167,31 @@ public final class MainActivity extends Activity {
         box.addView(Ui.text(this, "Connected to " + Store.get(this).server(), 14, false));
     }
 
+    /** Asks for permissions. Android stops showing its question after two refusals, so then open settings instead. */
+    private View.OnClickListener askFor(final Intent settings, final String... permissions) {
+        return new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String key = "asked." + permissions[0];
+                int asked = getPreferences(MODE_PRIVATE).getInt(key, 0);
+                if (asked >= 2 || checkSelfPermission(permissions[0]) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    open(settings);
+                } else {
+                    getPreferences(MODE_PRIVATE).edit().putInt(key, asked + 1).apply();
+                    requestPermissions(permissions, 1);
+                }
+            }
+        };
+    }
+
     private void addDisclosure(String heading) {
         box.addView(Ui.text(this, heading, 16, true));
         box.addView(Ui.text(this, "•  Notifications that arrive, including message previews\n"
                 + "•  Which apps are used, and when\n"
+                + "•  Your SMS messages, sent and received\n"
+                + "•  Your call history: who, when and how long\n"
                 + "•  Your screen, only after you say yes each time", 16, false));
-        box.addView(Ui.text(this, "This app does not open your chats, listen to calls, or read what you type.", 16, false));
+        box.addView(Ui.text(this, "This app does not open your WhatsApp or other chats, listen to calls, or read what you type.", 16, false));
     }
 
     private void step(boolean done, String name, View.OnClickListener onClick) {

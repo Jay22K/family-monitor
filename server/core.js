@@ -18,10 +18,15 @@ CREATE INDEX IF NOT EXISTS n_time ON notifications (posted_at);
 CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, pkg TEXT, app TEXT, messaging INTEGER,
   start_at INTEGER, end_at INTEGER);
 CREATE INDEX IF NOT EXISTS u_time ON usage (start_at);
+CREATE TABLE IF NOT EXISTS sms (id TEXT PRIMARY KEY, number TEXT, name TEXT, text TEXT, sent INTEGER, time INTEGER);
+CREATE INDEX IF NOT EXISTS s_time ON sms (time);
+CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, number TEXT, name TEXT, kind TEXT, seconds INTEGER, time INTEGER);
+CREATE INDEX IF NOT EXISTS c_time ON calls (time);
 CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, taken_at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
 
+const CALL_KINDS = ['incoming', 'outgoing', 'missed', 'rejected', 'blocked'];
 const CHAT = "CASE WHEN instr(title, ': ') > 1 THEN substr(title, 1, instr(title, ': ') - 1) ELSE title END";
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const token = () => crypto.randomBytes(32).toString('base64url');
@@ -161,6 +166,8 @@ function createApp({ db, shots, env, lanAddresses }) {
     const cut = Date.now() - RETENTION_DAYS * 86400000;
     q('DELETE FROM notifications WHERE posted_at < ?').run(cut);
     q('DELETE FROM usage WHERE end_at < ?').run(cut);
+    q('DELETE FROM sms WHERE time < ?').run(cut);
+    q('DELETE FROM calls WHERE time < ?').run(cut);
     q('DELETE FROM sessions WHERE expires < ?').run(Date.now());
     for (const s of q('SELECT id FROM screenshots WHERE taken_at < ?').all(cut)) removeShot(s.id);
     for (const [k, list] of hits) if (Date.now() - list.at(-1) > 3600000) hits.delete(k);
@@ -252,6 +259,8 @@ function createApp({ db, shots, env, lanAddresses }) {
         charging: !!s.charging, screenOn: !!s.screenOn,
         notificationAccess: !!s.notificationAccess, usageAccess: !!s.usageAccess,
         showNotices: !!s.showNotices, batteryUnrestricted: !!s.batteryUnrestricted,
+        // older versions of the app do not report these two
+        ...('smsAccess' in s ? { smsAccess: !!s.smsAccess, callAccess: !!s.callAccess } : {}),
       }));
       pushStatus();
       if (b.v !== version) return reply(res, 200, phoneState());
@@ -266,6 +275,8 @@ function createApp({ db, shots, env, lanAddresses }) {
       const b = await json(req, 2 * 1024 * 1024);
       const ns = Array.isArray(b.notifications) ? b.notifications.slice(0, 500) : [];
       const us = Array.isArray(b.usage) ? b.usage.slice(0, 500) : [];
+      const ms = Array.isArray(b.sms) ? b.sms.slice(0, 500) : [];
+      const cs = Array.isArray(b.calls) ? b.calls.slice(0, 500) : [];
       const added = [];
       db.transaction(() => {
         for (const n of ns) {
@@ -273,6 +284,13 @@ function createApp({ db, shots, env, lanAddresses }) {
           if (!row[0] || !row[1]) continue;
           if (q('INSERT OR IGNORE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)').run(...row).changes)
             added.push({ id: row[0], pkg: row[1], app: row[2], title: row[3], text: row[4], messaging: row[5], time: row[6] });
+        }
+        for (const m of ms) {
+          if (str(m.id, 64)) q('INSERT OR IGNORE INTO sms VALUES (?, ?, ?, ?, ?, ?)').run(str(m.id, 64), str(m.number, 100), str(m.name, 200), str(m.text, 4000), m.sent ? 1 : 0, time(m.time));
+        }
+        for (const c of cs) {
+          if (str(c.id, 64)) q('INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?, ?, ?)').run(str(c.id, 64), str(c.number, 100), str(c.name, 200),
+            CALL_KINDS.includes(c.kind) ? c.kind : 'missed', Math.min(time(c.seconds || 0), 604800), time(c.time));
         }
         for (const u of us) {
           const start = time(u.start), end = time(u.end), pkg = str(u.pkg, 200);
@@ -285,6 +303,8 @@ function createApp({ db, shots, env, lanAddresses }) {
       seen();
       if (added.length) send('notifications', added.slice(-50));
       if (us.length) send('usage', {});
+      if (ms.length) send('sms', {});
+      if (cs.length) send('calls', {});
       reply(res, 200, { ok: true });
     },
 
@@ -332,6 +352,22 @@ function createApp({ db, shots, env, lanAddresses }) {
 
   // ---------- dashboard API ----------
   const range = (url) => [time(url.searchParams.get('from') || 0), time(url.searchParams.get('to') || Date.now() + 86400000)];
+  // Newest first, by date and search words, 50 at a time. Table and column names come only from the two calls below.
+  function logRows(res, url, table, columns) {
+    const p = url.searchParams, [from, to] = range(url);
+    const where = ['time >= ?', 'time < ?'], args = [from, to];
+    for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
+      where.push('(' + columns.map((c) => `instr(lower(${c}), lower(?))`).join(' OR ') + ')');
+      args.push(...columns.map(() => word));
+    }
+    const cur = /^(\d+)_(.+)$/.exec(p.get('before') || '');
+    if (cur) { where.push('(time < ? OR (time = ? AND id < ?))'); args.push(+cur[1], +cur[1], cur[2]); }
+    const rows = db.prepare(`SELECT * FROM ${table} WHERE ${where.join(' AND ')} ORDER BY time DESC, id DESC LIMIT 51`).all(...args);
+    const more = rows.length > 50;
+    if (more) rows.pop();
+    reply(res, 200, { items: rows, next: more ? rows.at(-1).time + '_' + rows.at(-1).id : null });
+  }
+
   const openApi = {
     async 'GET /api/me'(req, res) { reply(res, 200, { needsSetup: !hasParent(), signedIn: isParent(req) }); },
 
@@ -385,7 +421,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     async 'DELETE /api/device'(req, res) {
       endScreen('ended');
       for (const s of q('SELECT id FROM screenshots').all()) removeShot(s.id);
-      for (const t of ['device', 'notifications', 'usage']) db.exec('DELETE FROM ' + t);
+      for (const t of ['device', 'notifications', 'usage', 'sms', 'calls']) db.exec('DELETE FROM ' + t);
       setPairing(null);
       changed();
       reply(res, 200, { ok: true });
@@ -425,6 +461,9 @@ function createApp({ db, shots, env, lanAddresses }) {
         get(r).notes.push(r.posted_at);
       reply(res, 200, { apps: [...apps.values()].sort((a, b) => b.ms - a.ms || b.notes.length - a.notes.length) });
     },
+    async 'GET /api/sms'(req, res, url) { logRows(res, url, 'sms', ['number', 'name', 'text']); },
+    async 'GET /api/calls'(req, res, url) { logRows(res, url, 'calls', ['number', 'name', 'kind']); },
+
     // Messages from chat notifications, grouped by contact or group. Group titles arrive as "Group: Sender".
     async 'GET /api/chats'(req, res) {
       reply(res, 200, { chats: q(`SELECT n.pkg, n.app, c.chat, c.count, n.title, n.text, n.posted_at AS time FROM

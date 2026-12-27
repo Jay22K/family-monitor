@@ -43,7 +43,7 @@ Use this instead of section 1 if you prefer Render. `render.yaml` describes the 
 
 **The easy way:** on the phone, open your dashboard address followed by `/app`, then open the downloaded file. Turn off Auto Blocker first (step 1 below).
 
-**If the phone blocks it,** install over USB. In India, Google Play Protect can block apps that ask for notification access when they are opened from a browser, chat or file manager.
+**If the phone blocks it,** install over USB. In India, Google Play Protect can block apps that ask for notification or SMS access when they are opened from a browser, chat or file manager.
 
 1. On the phone: **Settings > Security and privacy > Auto Blocker**, turn it off.
 2. **Settings > About phone > Software information**, tap **Build number** seven times. Then in **Settings > Developer options**, turn on **USB debugging**.
@@ -54,7 +54,7 @@ Use this instead of section 1 if you prefer Render. `render.yaml` describes the 
 
 1. In the dashboard, open **Phone setup** and get a pairing code.
 2. In the app, enter the address and the code.
-3. Turn on the four items the app lists. If Android says a setting is restricted, tap **Open App info**, then the three dots, then **Allow restricted settings**, and try again.
+3. Turn on the six items the app lists. If Android says a setting is restricted, tap **Open App info**, then the three dots, then **Allow restricted settings**, and try again.
 
 The dashboard warns you if any of these is switched off later.
 
@@ -62,6 +62,7 @@ The dashboard warns you if any of these is switched off later.
 
 - **Screen sharing needs a yes on the phone every time.** Android requires this and no ordinary app can skip it. Sharing also ends when it is stopped on the phone, when nobody watches for a minute, or after 30 minutes. Recent Android versions end it when the phone locks.
 - **The Chats tab groups messages by contact and group.** It shows incoming messages only, not your child's replies, photos or older chats.
+- **SMS and calls** cover the last 30 days at first, then everything new. One-time codes are hidden on the phone. RCS chats and picture messages are not included, and calls are never recorded.
 - **Message text comes only from notifications.** Nothing appears for muted chats, for a chat that is already open, or if previews are hidden. Android 15 and newer may hide one-time codes.
 - **Some apps appear black** in screen sharing because they block capture.
 - **Your child can remove the app or switch off access.** The dashboard then shows the phone as offline or shows a warning.
