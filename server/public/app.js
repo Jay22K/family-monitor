@@ -238,7 +238,7 @@ function logView(body, kind) {
 function chatsView(body) {
   const list = h('.card.list.chatlist'), thread = h('.card.thread'), wrap = h('.chats', null, list, thread);
   let open = null, run = 0;
-  body.append(wrap, h('p.soft.small.chatnote', null, 'This shows WhatsApp messages from notifications, and \u2014 if you turned on \u201cRead WhatsApp chats on screen\u201d in the app \u2014 the messages shown on his screen, both his and the other person\u2019s. What never appears on his screen, and photos or voice notes, are not included.');
+  body.append(wrap, h('p.soft.small.chatnote', null, 'This shows WhatsApp messages from notifications, and \u2014 if you turned on \u201cRead WhatsApp chats on screen\u201d in the app \u2014 the messages shown on his screen, both his and the other person\u2019s. What never appears on his screen, and photos or voice notes, are not included.'));
   const same = (a, b) => a && b && a.pkg === b.pkg && a.chat === b.chat;
   const when = (t) => (midnight(t) === midnight(Date.now()) ? clock(t) : new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' }));
 
