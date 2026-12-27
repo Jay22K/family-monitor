@@ -26,23 +26,25 @@ import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 
-import org.json.JSONObject;
-
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 
-/** Sends the screen while the child has allowed it, with a notice and a Stop button the whole time. */
+/**
+ * Holds Android's screen-capture permission once the child has tapped Allow, and keeps it until the
+ * parent turns viewing off, the child stops it, or the phone restarts. While it is held the parent
+ * can watch live or take a screenshot at any time without asking again. A notice stays up throughout.
+ */
 public final class ScreenService extends Service {
     private static final String ACTION_STOP = "stop";
-    private static final long FRAME_MS = 250;      // up to 4 pictures a second
+    private static final long FRAME_MS = 250;      // up to 4 pictures a second while viewing
     private static final long REPEAT_MS = 5000;    // resend a still screen, so the parent knows it is live
     private static final int LIVE_LONG_SIDE = 1200;
 
     private static volatile ScreenService current;
 
     private final Object lock = new Object();
-    private volatile String id;
-    private volatile String shotId;
+    private volatile boolean streaming;            // the parent is viewing live
+    private volatile String shotId;                // a screenshot the parent asked for
     private volatile boolean stopped;
     private Api api;
     private int shots;
@@ -52,24 +54,29 @@ public final class ScreenService extends Service {
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
-    private Image latest;                          // newest picture, not yet copied
+    private Image latest;
     private int width, height, density;
-    private Bitmap full;                           // last copied picture, with row padding
+    private Bitmap full;
     private int fullWidth, fullHeight;
 
-    static void start(Context c, String id, int result, Intent data) {
-        c.startForegroundService(new Intent(c, ScreenService.class).putExtra("id", id).putExtra("result", result).putExtra("data", data));
+    static void start(Context c, int result, Intent data) {
+        c.startForegroundService(new Intent(c, ScreenService.class).putExtra("result", result).putExtra("data", data));
     }
 
-    static boolean isSharing(String id) {
+    /** True while the phone holds the permission, so the parent needs no new tap. */
+    static boolean isReady() {
         ScreenService s = current;
-        return s != null && !s.stopped && id.equals(s.id);
+        return s != null && !s.stopped && s.projection != null;
     }
 
-    /** Stops sharing unless it belongs to the given request. */
-    static void stopSharing(String exceptId) {
+    static void setStreaming(boolean on) {
         ScreenService s = current;
-        if (s != null && s.id != null && !s.id.equals(exceptId)) s.stopNow();
+        if (s != null) {
+            s.streaming = on;
+            synchronized (s.lock) {
+                s.lock.notifyAll();
+            }
+        }
     }
 
     static void takeShot(String shotId) {
@@ -81,6 +88,12 @@ public final class ScreenService extends Service {
         }
     }
 
+    /** The parent turned viewing off, or the phone was removed. Give up the permission. */
+    static void turnOff() {
+        ScreenService s = current;
+        if (s != null) s.stopNow();
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -89,13 +102,13 @@ public final class ScreenService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
-            if (id == null) stopSelf();
+            tellServerStopped();
+            if (projection == null) stopSelf();
             else stopNow();
             return START_NOT_STICKY;
         }
         startForeground(SyncService.SHARING_ID, notice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-        if (id != null) return START_NOT_STICKY;
-        id = intent.getStringExtra("id");
+        if (projection != null) return START_NOT_STICKY;
         api = Store.get(this).api();
         current = this;
         try {
@@ -112,6 +125,7 @@ public final class ScreenService extends Service {
                 sendLoop();
             }
         }.start();
+        SyncService.refreshNow(); // tell the dashboard at once that viewing is ready
         return START_NOT_STICKY;
     }
 
@@ -122,15 +136,32 @@ public final class ScreenService extends Service {
         }
     }
 
+    private void tellServerStopped() {
+        final Api a = api != null ? api : Store.get(this).api();
+        new Thread("screen-off") {
+            @Override
+            public void run() {
+                try {
+                    a.screen("", "stopped");
+                } catch (IOException ignored) {
+                    // the server notices the phone is no longer ready from its status
+                }
+            }
+        }.start();
+    }
+
     private Notification notice() {
         PendingIntent stop = PendingIntent.getService(this, 0, new Intent(this, ScreenService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, SyncService.CHANNEL_SHARING)
                 .setSmallIcon(R.drawable.ic_notice)
                 .setColor(getColor(R.color.brand))
-                .setContentTitle("Your parent is seeing your screen")
-                .setContentText(shots == 0 ? "Tap Stop to end sharing." : "Screenshots saved: " + shots + ". Tap Stop to end sharing.")
+                .setContentTitle("Screen sharing is on")
+                .setContentText(shots == 0 ? "Your parent can see your screen. Tap Stop to turn it off."
+                        : "Screenshots saved: " + shots + ". Tap Stop to turn it off.")
+                .setContentIntent(open)
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                .setOnlyAlertOnce(true).setOngoing(true).setUsesChronometer(true)
+                .setOnlyAlertOnce(true).setOngoing(true).setShowWhen(false)
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
                 .build();
     }
@@ -144,7 +175,7 @@ public final class ScreenService extends Service {
         projection.registerCallback(new MediaProjection.Callback() {
             @Override
             public void onStop() {
-                stopNow(); // stopped from Android's own status bar chip, or by locking the phone
+                stopNow(); // the child stopped it from Android's own chip
             }
 
             @Override
@@ -169,7 +200,11 @@ public final class ScreenService extends Service {
             @Override
             public void onImageAvailable(ImageReader from) {
                 synchronized (lock) {
-                    if (stopped || from != reader) return;
+                    if (stopped || from != reader) {
+                        Image drop = from.acquireLatestImage();
+                        if (drop != null) drop.close();
+                        return;
+                    }
                     Image i = from.acquireLatestImage();
                     if (i == null) return;
                     if (latest != null) latest.close();
@@ -181,7 +216,6 @@ public final class ScreenService extends Service {
         return r;
     }
 
-    /** The phone was turned. Match the new shape so that the picture is not squeezed. */
     private void resize(int w, int h) {
         synchronized (lock) {
             if (stopped || w <= 0 || h <= 0 || display == null || (w == width && h == height)) return;
@@ -197,7 +231,6 @@ public final class ScreenService extends Service {
         }
     }
 
-    /** Copies the newest picture if there is one. */
     private boolean copyLatest() {
         synchronized (lock) {
             if (latest == null) return false;
@@ -230,21 +263,19 @@ public final class ScreenService extends Service {
     // ---------- sending ----------
 
     private void sendLoop() {
+        long lastSent = 0;
+        byte[] live = null;
         try {
-            if (!stopped) {
-                JSONObject screen = api.screen(id, "accepted").getJSONObject("screen");
-                if (!screen.getString("want").equals("active") || !screen.optString("id").equals(id)) stopped = true;
-            }
-            long lastSent = 0;
-            byte[] live = null;
             while (!stopped) {
                 long began = System.currentTimeMillis();
                 boolean fresh = copyLatest();
                 try {
-                    if (fresh) live = jpeg(LIVE_LONG_SIDE, 60);
-                    if (live != null && (fresh || began - lastSent >= REPEAT_MS)) {
-                        api.frame(id, live);
-                        lastSent = began;
+                    if (streaming) {
+                        if (fresh || live == null) live = full != null ? jpeg(LIVE_LONG_SIDE, 60) : live;
+                        if (live != null && (fresh || began - lastSent >= REPEAT_MS)) {
+                            api.frame("", live);
+                            lastSent = began;
+                        }
                     }
                     String wanted = shotId;
                     if (wanted != null && full != null) {
@@ -254,27 +285,26 @@ public final class ScreenService extends Service {
                         getSystemService(NotificationManager.class).notify(SyncService.SHARING_ID, notice());
                     }
                 } catch (Api.HttpException e) {
-                    if (e.status == 401 || e.status == 409) break; // the parent ended it, or the phone was removed
-                    waitFor(1000);
+                    if (e.status == 401) break;        // the phone was removed
+                    if (e.status == 409) streaming = false; // the parent is not viewing right now; keep the permission
+                    else waitFor(1000);
                 } catch (IOException e) {
-                    waitFor(1000); // weak signal; the server ends the session if this lasts
+                    waitFor(1000); // weak signal; keep the permission and retry
                 }
-                waitFor(FRAME_MS - (System.currentTimeMillis() - began));
-                synchronized (lock) {
-                    if (!stopped && latest == null && shotId == null) lock.wait(1000);
+                if (streaming && (fresh || shotId != null)) {
+                    waitFor(FRAME_MS - (System.currentTimeMillis() - began));
+                } else {
+                    synchronized (lock) {
+                        if (!stopped && shotId == null && !(streaming && latest != null)) lock.wait(streaming ? 1000 : 600000);
+                    }
                 }
             }
         } catch (Exception e) {
-            Log.e(SyncService.TAG, "Sharing ended", e);
+            Log.e(SyncService.TAG, "Screen sharing ended", e);
         } finally {
             release();
             stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf(); // before the network call, so a new request never meets a half-finished session
-            try {
-                api.screen(id, "ended");
-            } catch (IOException ignored) {
-                // the server ends the session by itself when pictures stop
-            }
+            stopSelf();
         }
     }
 

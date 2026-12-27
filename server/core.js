@@ -102,7 +102,13 @@ function createApp({ db, shots, env, lanAddresses }) {
   const getPairing = () => { const r = q("SELECT value FROM meta WHERE key = 'pairing'").get(); return r ? JSON.parse(r.value) : null; };
   const setPairing = (p) => (p ? q("INSERT OR REPLACE INTO meta VALUES ('pairing', ?)").run(JSON.stringify(p)) : q("DELETE FROM meta WHERE key = 'pairing'").run());
   let version = Date.now();                 // bumped whenever the phone has something new to do
-  let screen = { state: 'idle' };           // idle | requested | active; plus `reason` for the last ending
+  // desired: whether the parent wants screen viewing available ('off' | 'on').
+  // phoneReady: whether the phone is currently holding Android's screen permission.
+  // Once the child taps Allow once, the phone keeps that permission until it restarts,
+  // so the parent can view or screenshot any time without asking again.
+  let screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
+  let touched = false;                      // a parent has enabled or disabled it in this server run
+  let phoneReady = false;
   let shot = null;                          // pending screenshot id
   let frame = null, frameSeq = 0;
   const phoneWaiters = new Set();
@@ -118,7 +124,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       online: isOnline(d),
       model: d?.model, lastSeen: d?.last_seen, pairedAt: d?.paired_at,
       phone: d ? JSON.parse(d.status || '{}') : {},
-      screen: { state: screen.state, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
+      screen: { desired: screen.desired, ready: phoneReady, watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
       retentionDays: RETENTION_DAYS,
     };
   }
@@ -133,27 +139,41 @@ function createApp({ db, shots, env, lanAddresses }) {
     for (const w of [...phoneWaiters]) w();
     pushStatus();
   }
-  function endScreen(reason) {
-    if (screen.state === 'idle') return;
-    screen = { state: 'idle', reason };
+  const wakeFrames = () => { for (const w of [...frameWaiters]) w(); };
+  // The parent turns screen viewing on or off. 'on' keeps the permission alive on the phone.
+  function setDesired(desired, reason) {
+    screen = { desired, watching: false, reason, id: desired === 'on' ? token() : null, startedAt: 0, lastView: 0 };
+    touched = true;
     shot = null; frame = null;
-    for (const w of [...frameWaiters]) w();
+    wakeFrames();
+    changed();
+  }
+  function resetScreen() {
+    screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
+    shot = null; frame = null; phoneReady = false;
+    wakeFrames();
+    changed();
+  }
+  // Called from each poll with what the phone reports. Reconciles after a server restart:
+  // if the phone still holds the permission but this fresh server doesn't know, adopt it.
+  function setPhoneReady(ready) {
+    if (!touched && ready && screen.desired === 'off') {
+      screen = { desired: 'on', watching: false, reason: null, id: token(), startedAt: 0, lastView: 0 };
+      touched = true;
+    }
+    if (ready === phoneReady) return pushStatus();
+    phoneReady = ready;
+    if (!ready) { screen.watching = false; frame = null; wakeFrames(); }
     changed();
   }
   const phoneState = () => ({
     v: version,
-    screen: screen.state === 'idle' ? { want: 'none' } : { want: screen.state, id: screen.id },
-    shot,
+    screen: { want: screen.desired, stream: screen.desired === 'on' && screen.watching && phoneReady, id: screen.id },
+    shot: screen.desired === 'on' && phoneReady ? shot : null,
   });
 
   setInterval(() => {
-    const now = Date.now();
-    if (screen.state === 'requested' && now - screen.requestedAt > REQUEST_MS) endScreen('timeout');
-    if (screen.state === 'active') {
-      if (now - screen.lastFrame > STALL_MS) endScreen('lost');
-      else if (now - screen.lastView > NOVIEW_MS) endScreen('unwatched');
-      else if (now - screen.startedAt > MAX_SHARE_MS) endScreen('limit');
-    }
+    if (screen.desired === 'on' && screen.watching && Date.now() - screen.lastView > NOVIEW_MS) { screen.watching = false; changed(); }
     pushStatus();
   }, 2000);
   setInterval(() => { for (const r of viewers) r.write(': keepalive\n\n'); }, 25000);
@@ -242,7 +262,7 @@ function createApp({ db, shots, env, lanAddresses }) {
         throw new HttpError(403, 'That code is wrong or has expired.');
       setPairing(null);
       const t = token(), now = Date.now();
-      endScreen('ended');
+      resetScreen();
       q('INSERT OR REPLACE INTO device VALUES (1, ?, ?, ?, ?, ?)').run(sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
       changed();
       send('paired', {});
@@ -261,8 +281,9 @@ function createApp({ db, shots, env, lanAddresses }) {
         showNotices: !!s.showNotices, batteryUnrestricted: !!s.batteryUnrestricted,
         // older versions of the app do not report these two
         ...('smsAccess' in s ? { smsAccess: !!s.smsAccess, callAccess: !!s.callAccess } : {}),
+        ...('sharingReady' in s ? { sharingReady: !!s.sharingReady } : {}),
       }));
-      pushStatus();
+      if ('sharingReady' in s) setPhoneReady(!!s.sharingReady); else pushStatus();
       if (b.v !== version) return reply(res, 200, phoneState());
       const done = () => { clearTimeout(timer); phoneWaiters.delete(done); reply(res, 200, phoneState()); };
       const timer = setTimeout(done, POLL_MS);
@@ -312,24 +333,18 @@ function createApp({ db, shots, env, lanAddresses }) {
       requireDevice(req);
       const b = await json(req);
       seen();
-      if (screen.state !== 'idle' && b.id === screen.id) {
-        if (b.event === 'accepted' && screen.state === 'requested') {
-          const now = Date.now();
-          screen = { state: 'active', id: screen.id, startedAt: now, lastFrame: now, lastView: now };
-          changed();
-        } else if (b.event === 'declined' && screen.state === 'requested') endScreen('declined');
-        else if (b.event === 'ended') endScreen('ended');
-      }
+      // The child declined the one-time Android dialog, or stopped sharing from the phone.
+      if (b.event === 'declined') setDesired('off', 'declined');
+      else if (b.event === 'stopped' || b.event === 'ended') setDesired('off', 'stopped');
       reply(res, 200, phoneState());
     },
 
     async 'POST /device/frame'(req, res, url) {
       requireDevice(req);
-      if (screen.state !== 'active' || url.searchParams.get('id') !== screen.id) throw new HttpError(409, 'Sharing is over');
+      if (screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
       const b = await jpeg(req, 2 * 1024 * 1024);
-      if (screen.state !== 'active') throw new HttpError(409, 'Sharing is over');
+      if (screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
       frame = b; frameSeq++;
-      screen.lastFrame = Date.now();
       seen();
       for (const w of [...frameWaiters]) w();
       reply(res, 200, { ok: true });
@@ -338,7 +353,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     async 'POST /device/shot'(req, res, url) {
       requireDevice(req);
       const id = url.searchParams.get('id');
-      if (screen.state !== 'active' || !shot || id !== shot) throw new HttpError(409, 'No screenshot was requested');
+      if (screen.desired !== 'on' || !shot || id !== shot) throw new HttpError(409, 'No screenshot was requested');
       const b = await jpeg(req, 15 * 1024 * 1024);
       if (id !== shot) throw new HttpError(409, 'No screenshot was requested');
       shots.save(id, b);
@@ -419,7 +434,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       reply(res, 200, { ...pairing, lan: lanAddresses() });
     },
     async 'DELETE /api/device'(req, res) {
-      endScreen('ended');
+      resetScreen();
       for (const s of q('SELECT id FROM screenshots').all()) removeShot(s.id);
       for (const t of ['device', 'notifications', 'usage', 'sms', 'calls']) db.exec('DELETE FROM ' + t);
       setPairing(null);
@@ -487,26 +502,32 @@ function createApp({ db, shots, env, lanAddresses }) {
       reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications GROUP BY pkg ORDER BY app COLLATE NOCASE').all() });
     },
 
-    async 'POST /api/screen/start'(req, res) {
-      if (!isOnline(device())) throw new HttpError(409, 'The phone is offline, so it cannot get the request.');
-      if (screen.state === 'idle') {
-        screen = { state: 'requested', id: token(), requestedAt: Date.now() };
-        changed();
-      }
+    // Turn screen viewing on. The phone shows the one-time Allow dialog the first time (and after it restarts).
+    async 'POST /api/screen/enable'(req, res) {
+      if (screen.desired !== 'on') setDesired('on', null);
       reply(res, 200, publicStatus());
     },
-    async 'POST /api/screen/stop'(req, res) { endScreen('stopped'); reply(res, 200, publicStatus()); },
+    async 'POST /api/screen/disable'(req, res) { setDesired('off', 'disabled'); reply(res, 200, publicStatus()); },
+    // Start and stop the live stream. The phone keeps the permission either way.
+    async 'POST /api/screen/watch'(req, res) {
+      if (screen.desired !== 'on' || !phoneReady) throw new HttpError(409, 'Screen viewing is not set up on the phone yet.');
+      screen.watching = true; screen.lastView = Date.now();
+      if (!screen.startedAt) screen.startedAt = Date.now();
+      changed();
+      reply(res, 200, publicStatus());
+    },
+    async 'POST /api/screen/unwatch'(req, res) { if (screen.watching) { screen.watching = false; changed(); } reply(res, 200, { ok: true }); },
     async 'POST /api/screen/shot'(req, res) {
-      if (screen.state !== 'active') throw new HttpError(409, 'Screenshots only work while the screen is being shared.');
+      if (screen.desired !== 'on' || !phoneReady) throw new HttpError(409, 'Turn on screen viewing first.');
       if (!shot) { shot = crypto.randomUUID(); changed(); }
       reply(res, 200, { id: shot });
     },
     async 'GET /api/screen/frame'(req, res, url) {
-      if (screen.state !== 'active') throw new HttpError(409, 'Not sharing');
-      screen.lastView = Date.now();
+      if (screen.desired !== 'on') throw new HttpError(409, 'Not sharing');
+      screen.watching = true; screen.lastView = Date.now();
       const after = Number(url.searchParams.get('after') || 0);
       const give = () => {
-        if (screen.state !== 'active') return reply(res, 409, { error: 'Not sharing' });
+        if (screen.desired !== 'on') return reply(res, 409, { error: 'Not sharing' });
         reply(res, 200, frame, { 'Content-Type': 'image/jpeg', 'X-Frame-Seq': String(frameSeq) });
       };
       if (frame && frameSeq !== after) return give();

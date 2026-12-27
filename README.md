@@ -60,7 +60,7 @@ The dashboard warns you if any of these is switched off later.
 
 ## What to expect
 
-- **Screen sharing needs a yes on the phone every time.** Android requires this and no ordinary app can skip it. Sharing also ends when it is stopped on the phone, when nobody watches for a minute, or after 30 minutes. Recent Android versions end it when the phone locks.
+- **Screen viewing needs one tap on the phone.** The first time you turn it on, and again after the phone restarts, your child taps Allow once in Android's own dialog. After that you can view live or take screenshots any time without asking again, until the phone restarts. Android requires that first tap; no ordinary app can skip it. A notice stays on the phone the whole time it is on.
 - **The Chats tab groups messages by contact and group.** It shows incoming messages only, not your child's replies, photos or older chats.
 - **SMS and calls** cover the last 30 days at first, then everything new. One-time codes are hidden on the phone. RCS chats and picture messages are not included, and calls are never recorded.
 - **Message text comes only from notifications.** Nothing appears for muted chats, for a chat that is already open, or if previews are hidden. Android 15 and newer may hide one-time codes.

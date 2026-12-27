@@ -108,16 +108,6 @@ public final class MainActivity extends Activity {
 
     private void drawStatus() {
         box.setTag(null);
-        final String request = SyncService.pendingRequest;
-        if (request != null) {
-            box.addView(Ui.text(this, "Your parent asks to see your screen", 20, true));
-            box.addView(Ui.button(this, "Answer the request", new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    startActivity(ScreenRequestActivity.intent(MainActivity.this, request));
-                }
-            }));
-        }
         box.addView(Ui.text(this, "Family Monitor is on", 22, true));
         addDisclosure("Your parent can see:");
 
@@ -190,7 +180,7 @@ public final class MainActivity extends Activity {
                 + "•  Which apps are used, and when\n"
                 + "•  Your SMS messages, sent and received\n"
                 + "•  Your call history: who, when and how long\n"
-                + "•  Your screen, only after you say yes each time", 16, false));
+                + "•  Your screen, after you allow it once", 16, false));
         box.addView(Ui.text(this, "This app does not open your WhatsApp or other chats, listen to calls, or read what you type.", 16, false));
     }
 

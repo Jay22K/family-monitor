@@ -24,11 +24,12 @@ test('login, pairing, history and screenshots survive a wiped disk', async () =>
   assert.equal((await call('POST', '/device/poll', { v: 0, status: {} }, phone)).s, 200, 'phone is still paired');
   cookie = (await call('POST', '/api/login', { username: 'p', password: 'long enough pw' })).c.split(';')[0];
   await call('POST', '/device/events', { notifications: [{ id: 'a', pkg: 'w', app: 'W', title: 'SECRETNAME', text: 'hi', time: Date.now() }] }, phone);
-  await call('POST', '/api/screen/start');
-  const id = (await call('POST', '/device/poll', { v: 0 }, phone)).j.screen.id;
-  await call('POST', '/device/screen', { id, event: 'accepted' }, phone); await call('POST', '/api/screen/shot');
-  const shot = (await call('POST', '/device/poll', { v: 0 }, phone)).j.shot, jpg = Buffer.from([0xff, 0xd8, 1, 2, 3]);
-  assert.equal((await call('POST', '/device/shot?id=' + shot, jpg, phone)).s, 200);
+  await call('POST', '/api/screen/enable');
+  const ready = { ...phone }; // the phone reports it holds the screen permission
+  await call('POST', '/device/poll', { v: 0, status: { sharingReady: true } }, ready);
+  await call('POST', '/api/screen/shot');
+  const shot = (await call('POST', '/device/poll', { v: 0, status: { sharingReady: true } }, ready)).j.shot, jpg = Buffer.from([0xff, 0xd8, 1, 2, 3]);
+  assert.equal((await call('POST', '/device/shot?id=' + shot, jpg, ready)).s, 200);
   await stop('SIGTERM');
   for (const n of fs.readdirSync(store)) assert.ok(!fs.readFileSync(path.join(store, n)).includes('SECRETNAME') && !fs.readFileSync(path.join(store, n)).includes('SQLite'), 'stored copy is encrypted');
   assert.equal(await boot(), 'up');

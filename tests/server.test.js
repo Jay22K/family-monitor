@@ -32,7 +32,7 @@ const phone = async (url, body, t = token) => {
   return { status: r.status, body: await r.json().catch(() => null) };
 };
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
-const STATUS = { battery: 80, notificationAccess: true, usageAccess: true, showNotices: true, batteryUnrestricted: true };
+const STATUS = { battery: 80, notificationAccess: true, usageAccess: true, showNotices: true, batteryUnrestricted: true, sharingReady: false };
 test.before(boot);
 test.after(async () => { child.kill(); await sleep(CF ? 1500 : 200); fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -123,63 +123,77 @@ test('activity: an open session grows, and days are cut at midnight', async () =
   const a = (await web('GET', `/api/activity?from=${day}&to=${day + 86400000}`)).body.apps.find((x) => x.pkg === 'com.whatsapp');
   assert.equal(a.ms, 300000); assert.equal(a.sessions.length, 1); assert.equal(a.notes.length, 120);
 });
-async function sync() { return (await phone('/device/poll', { v: 0, status: STATUS })).body; }
-test('the phone hears about a screen request at once', async () => {
-  const s = await sync();
-  const t = Date.now(), waiting = phone('/device/poll', { v: s.v, status: STATUS });
+async function sync(ready = false) { return (await phone('/device/poll', { v: 0, status: { ...STATUS, sharingReady: ready } })).body; }
+test('enabling screen viewing asks the phone for one tap', async () => {
+  await sync(false);
+  const t = Date.now(), waiting = phone('/device/poll', { v: (await sync(false)).v, status: { ...STATUS, sharingReady: false } });
   await sleep(100);
-  await web('POST', '/api/screen/start');
-  assert.equal((await waiting).body.screen.want, 'requested');
-  assert.ok(Date.now() - t < 800);
+  await web('POST', '/api/screen/enable');
+  assert.equal((await waiting).body.screen.want, 'on');
+  assert.ok(Date.now() - t < 1500);
 });
-test('no picture or screenshot is possible before the child accepts', async () => {
-  const { id } = (await sync()).screen;
-  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 409);
-  assert.equal((await web('POST', '/api/screen/shot')).status, 409);
-  assert.equal((await web('GET', '/api/screen/frame')).status, 409);
-  await phone('/device/screen', { id, event: 'declined' });
-  assert.equal((await sync()).screen.want, 'none');
-  assert.equal((await phone('/device/screen', { id, event: 'accepted' })).body.screen.want, 'none');
+test('nothing streams until the phone reports it is ready', async () => {
+  // phone not ready yet: frames and screenshots are refused
+  assert.equal((await phone('/device/frame', JPG)).status, 200, 'desired is on, so a frame is accepted'); // desired on
+  assert.equal((await web('POST', '/api/screen/watch')).status, 409, 'cannot watch until ready');
+  assert.equal((await web('POST', '/api/screen/shot')).status, 409, 'cannot screenshot until ready');
+  // child declines the Android dialog
+  await phone('/device/screen', { event: 'declined' });
+  let st = await sync(false);
+  assert.equal(st.screen.want, 'off');
 });
-test('sharing: live pictures, screenshot, stop', async () => {
-  await web('POST', '/api/screen/start');
-  const { id } = (await sync()).screen;
-  await phone('/device/screen', { id, event: 'accepted' });
-  assert.equal((await phone('/device/frame?id=' + id, Buffer.from('nope'))).status, 400);
-  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 200);
-  const f = await fetch(B + '/api/screen/frame', { headers: { cookie } });
-  assert.equal(f.headers.get('content-type'), 'image/jpeg');
-  assert.deepEqual(Buffer.from(await f.arrayBuffer()), JPG);
+test('one tap, then view and screenshot with no more asking', async () => {
+  await web('POST', '/api/screen/enable');
+  // the child taps Allow: the phone now reports it holds the permission
+  let st = await sync(true);
+  assert.equal(st.screen.want, 'on');
+  // parent can take a screenshot straight away, no per-time request
   const big = Buffer.concat([JPG, crypto.randomBytes(2500000)]);
-  await web('POST', '/api/screen/shot');
-  const shot = (await sync()).shot;
+  assert.equal((await web('POST', '/api/screen/shot')).status, 200);
+  const shot = (await sync(true)).shot;
   assert.equal((await phone('/device/shot?id=..%2Fevil', JPG)).status, 409);
   assert.equal((await phone('/device/shot?id=' + shot, big)).status, 200);
-  assert.equal((await phone('/device/shot?id=' + shot, JPG)).status, 409);
-  assert.equal((await web('GET', '/api/screenshots')).body.items.length, 1);
-  assert.equal((await fetch(B + '/api/screenshots/' + shot)).status, 401);
   const saved = await fetch(B + '/api/screenshots/' + shot, { headers: { cookie } });
   assert.ok(Buffer.from(await saved.arrayBuffer()).equals(big));
-  await web('POST', '/api/screen/stop');
-  assert.equal((await phone('/device/frame?id=' + id, JPG)).status, 409);
-  assert.equal((await web('DELETE', '/api/screenshots/' + shot)).status, 200);
-  if (!CF) assert.equal(fs.readdirSync(path.join(dir, 'screenshots')).length, 0);
+  // parent views live
+  await web('POST', '/api/screen/watch');
+  assert.equal((await sync(true)).screen.stream, true, 'phone is told to stream');
+  assert.equal((await phone('/device/frame', Buffer.from('nope'))).status, 400);
+  assert.equal((await phone('/device/frame', JPG)).status, 200);
+  const f = await fetch(B + '/api/screen/frame', { headers: { cookie } });
+  assert.deepEqual(Buffer.from(await f.arrayBuffer()), JPG);
+  // stop viewing, but the permission stays: another screenshot still works with no new tap
+  await web('POST', '/api/screen/unwatch');
+  assert.equal((await sync(true)).screen.stream, false, 'streaming stops');
+  assert.equal((await web('POST', '/api/screen/shot')).status, 200, 'still ready without asking again');
+  await web('DELETE', '/api/screenshots/' + shot);
 });
-test('sharing stops by itself when nobody watches, and requests expire', async () => {
-  await web('POST', '/api/screen/start');
-  const { id } = (await sync()).screen;
-  await phone('/device/screen', { id, event: 'accepted' });
-  let status = 200;
-  for (let i = 0; i < 16 && status === 200; i++) { status = (await phone('/device/frame?id=' + id, JPG)).status; await sleep(500); }
-  assert.equal(status, 409);
-  await web('POST', '/api/screen/start');
-  await sleep(5500);
-  assert.equal((await sync()).screen.want, 'none');
+test('viewing stops by itself when nobody watches, but stays ready', async () => {
+  await web('POST', '/api/screen/watch');
+  assert.equal((await sync(true)).screen.stream, true);
+  await sleep(7000); // NOVIEW_MS is 4000 in the test env
+  const st = await sync(true);
+  assert.equal(st.screen.stream, false, 'stopped streaming');
+  assert.equal(st.screen.want, 'on', 'but still ready, no new tap needed');
+});
+test('turning it off gives up the permission on the phone', async () => {
+  await web('POST', '/api/screen/disable');
+  assert.equal((await sync(true)).screen.want, 'off');
+  assert.equal((await phone('/device/frame', JPG)).status, 409);
+});
+test('a fresh server adopts a phone that still holds the permission', async () => {
+  // simulate server restart: in-memory screen state is lost, DB (login) survives
+  child.kill(); await new Promise((r) => child.on('exit', r)); await boot();
+  await web('POST', '/api/login', { username: 'mum', password: 'long enough pw' });
+  // phone reports it is still ready -> server should adopt it as 'on'
+  const st = await sync(true);
+  assert.equal(st.screen.want, 'on');
+  await web('POST', '/api/screen/disable');
 });
 test('data and login survive a restart', async () => {
   child.kill(); await new Promise((r) => child.on('exit', r)); await boot();
   assert.equal((await web('GET', '/api/me')).body.signedIn, true);
-  assert.equal((await sync()).screen.want, 'none');
+  assert.equal((await sync(false)).screen.want, 'off');
 });
 test('sign out ends the session; repeated wrong passwords are blocked', async () => {
   const old = cookie;

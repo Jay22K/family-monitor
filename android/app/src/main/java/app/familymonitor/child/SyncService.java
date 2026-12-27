@@ -48,7 +48,7 @@ public final class SyncService extends Service {
 
     private static volatile SyncService running;
     /** The screen request waiting for an answer, or null. */
-    static volatile String pendingRequest;
+    private boolean armPrompted;
 
     private final Object sleeper = new Object();
     private ScheduledExecutorService worker;
@@ -154,7 +154,6 @@ public final class SyncService extends Service {
         if (worker != null) worker.shutdownNow();
         reconnect();
         getSystemService(NotificationManager.class).cancel(REQUEST_ID);
-        pendingRequest = null;
     }
 
     private Notification notice() {
@@ -196,7 +195,9 @@ public final class SyncService extends Service {
         long version = 0;
         while (!stopped) {
             try {
-                JSONObject state = api.poll(version, Phone.status(this));
+                JSONObject st = Phone.status(this);
+                st.put("sharingReady", ScreenService.isReady());
+                JSONObject state = api.poll(version, st);
                 if (stopped) return;
                 wakeLock.acquire(10000);
                 backoff = 1000;
@@ -234,7 +235,7 @@ public final class SyncService extends Service {
 
     /** The parent removed this phone in the dashboard: stop everything and forget the details. */
     private void unpaired() {
-        ScreenService.stopSharing(null);
+        ScreenService.turnOff();
         Store.get(this).unpair();
         stopSelf();
     }
@@ -242,48 +243,41 @@ public final class SyncService extends Service {
     private void handle(JSONObject state) throws JSONException {
         JSONObject screen = state.getJSONObject("screen");
         String want = screen.getString("want");
-        String id = screen.optString("id", "");
+        boolean stream = screen.optBoolean("stream", false);
         NotificationManager nm = getSystemService(NotificationManager.class);
 
-        ScreenService.stopSharing(want.equals("none") ? null : id);
-
-        if (want.equals("requested") && !ScreenService.isSharing(id)) {
-            if (!id.equals(pendingRequest)) {
-                pendingRequest = id;
-                nm.notify(REQUEST_ID, requestNotice(id));
+        if (want.equals("on")) {
+            if (ScreenService.isReady()) {
+                ScreenService.setStreaming(stream);
+                if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
+            } else if (!armPrompted) {
+                // The parent turned viewing on: ask the child for the one tap that keeps it on.
+                armPrompted = true;
+                nm.notify(REQUEST_ID, requestNotice());
             }
-        } else if (pendingRequest != null) {
-            pendingRequest = null;
-            nm.cancel(REQUEST_ID);
-        }
-
-        if (want.equals("active") && !ScreenService.isSharing(id)) {
-            try {
-                api.screen(id, "ended"); // sharing died with the process; tell the dashboard
-            } catch (IOException ignored) {
-                // the server notices by itself after a while
-            }
+        } else {
+            ScreenService.turnOff();
+            if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
         }
 
         String shot = state.isNull("shot") ? null : state.getString("shot");
-        if (shot != null && !shot.equals(handledShot)) {
+        if (shot != null && !shot.equals(handledShot) && ScreenService.isReady()) {
             handledShot = shot;
             ScreenService.takeShot(shot);
         }
     }
 
-    private Notification requestNotice(String id) {
-        PendingIntent open = PendingIntent.getActivity(this, 1, ScreenRequestActivity.intent(this, id),
+    private Notification requestNotice() {
+        PendingIntent open = PendingIntent.getActivity(this, 1, ScreenRequestActivity.intent(this),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL_REQUEST)
                 .setSmallIcon(R.drawable.ic_notice)
                 .setColor(getColor(R.color.brand))
-                .setContentTitle("Your parent asks to see your screen")
-                .setContentText("Tap to answer.")
+                .setContentTitle("Allow your parent to see your screen")
+                .setContentText("Tap once to allow. You will not be asked again.")
                 .setContentIntent(open)
                 .setCategory(Notification.CATEGORY_MESSAGE)
-                .setTimeoutAfter(120000)
-                .setAutoCancel(true).build();
+                .setOngoing(true).setAutoCancel(true).build();
     }
 
     // ---------- records ----------

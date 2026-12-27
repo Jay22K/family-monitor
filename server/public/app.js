@@ -335,21 +335,23 @@ function activityView(body, messagingOnly) {
 
 // ---------- screen ----------
 const ENDINGS = {
-  declined: 'Your child chose “Not now”.', timeout: 'No answer within 2 minutes.', ended: 'Sharing was ended on the phone.',
-  stopped: 'You ended sharing.', lost: 'The phone stopped sending its screen.', unwatched: 'Sharing ended because nobody was watching.', limit: 'Sharing ended after the 30 minute limit.',
+  declined: 'Your child did not tap Allow on the phone.',
+  stopped: 'Screen viewing was turned off on the phone.',
+  disabled: 'You turned screen viewing off.',
 };
 function screenView(body) {
   const phone = h('.phone'), text = h('p'), buttons = h('.bar'), shots = h('.shots');
-  let img = null, watching = false, stopped = false, url = null, ctl = null;
+  let img = null, streaming = false, stopped = false, url = null, ctl = null, note = null;
   body.append(h('.screen', null, phone, h('.side', null,
-    h('.card.stack', null, h('h2', null, 'Live screen'), text, buttons,
-      h('p.soft.small', null, 'Your child gets a request and must accept it each time. The phone shows a sharing notice until it ends. Apps that block capture, such as banking apps, appear black.')),
+    h('.card.stack', null, h('h2', null, 'Live screen'), text, buttons, (note = h('p.soft.small'))),
     h('.card', null, h('h2', null, 'Saved screenshots'), shots))));
 
+  // Pulls live pictures while the parent is viewing. The phone keeps the permission the whole time.
   async function watch() {
-    if (watching) return; watching = true;
+    if (streaming) return; streaming = true;
     let after = 0;
-    while (!stopped && status.screen.state === 'active') {
+    try { await api('POST', '/api/screen/watch'); } catch (e) { toast(e.message); }
+    while (!stopped && status.screen.watching && status.screen.ready) {
       try {
         ctl = new AbortController();
         const r = await fetch('/api/screen/frame?after=' + after, { signal: ctl.signal });
@@ -362,24 +364,46 @@ function screenView(body) {
         } else if (r.status !== 204) await new Promise((k) => setTimeout(k, 1000));
       } catch { if (!stopped) await new Promise((k) => setTimeout(k, 1500)); }
     }
-    watching = false; img = null; if (url) URL.revokeObjectURL(url); url = null;
-    if (!stopped) draw(status);
+    streaming = false; img = null; if (url) URL.revokeObjectURL(url); url = null;
   }
-  const post = (what, msg) => act(async () => { await api('POST', '/api/screen/' + what); if (msg) toast(msg); });
+  const stopWatch = () => act(async () => { ctl?.abort(); await api('POST', '/api/screen/unwatch'); })();
+  const call = (what, msg) => act(async () => { await api('POST', '/api/screen/' + what); if (msg) toast(msg); });
+
   function draw(s) {
-    const st = s.screen.state;
-    phone.classList.toggle('live', st === 'active');
-    if (st !== 'active' || !img) phone.replaceChildren(h('p', null, st === 'active' ? 'Waiting for the first picture…' : st === 'requested' ? 'Waiting for your child to accept…' : 'Nothing is being shared'));
-    if (st === 'active') {
-      text.textContent = `Live since ${clock(s.screen.startedAt)}.`;
-      buttons.replaceChildren(h('button.main', { onclick: post('shot'), disabled: s.screen.shotPending }, s.screen.shotPending ? 'Taking screenshot…' : 'Take screenshot'), h('button.danger', { onclick: post('stop') }, 'Stop sharing'));
+    const sc = s.screen;
+    phone.classList.toggle('live', sc.watching && sc.ready);
+    note.textContent = sc.ready
+      ? 'Your child tapped Allow once. You can view or take a screenshot any time, with no more asking, until the phone restarts. A notice stays on the phone the whole time. Apps that block capture, such as banking apps, appear black.'
+      : 'The first time, and again after the phone restarts, your child taps Allow once on the phone. After that you will not need to ask again.';
+
+    if (!sc.ready) {
+      if (img) { ctl?.abort(); img = null; }
+      if (sc.desired === 'on') {
+        phone.replaceChildren(h('p', null, s.online ? 'Waiting for your child to tap Allow on the phone…' : 'Waiting for the phone to come online…'));
+        text.textContent = 'A notice is on the phone asking for one tap to allow screen viewing.';
+        buttons.replaceChildren(h('button.danger', { onclick: call('disable') }, 'Cancel'));
+      } else {
+        phone.replaceChildren(h('p', null, 'Screen viewing is off'));
+        text.textContent = !s.online ? 'The phone is offline. You can still turn this on; it will ask as soon as the phone is back.' : ENDINGS[sc.reason] || 'Turn this on to see the phone’s screen whenever you want.';
+        buttons.replaceChildren(h('button.main', { onclick: call('enable') }, 'Turn on screen viewing'));
+      }
+      return;
+    }
+    // Ready: the permission is held on the phone.
+    const controls = [
+      h('button.main', { onclick: call('shot'), disabled: sc.shotPending }, sc.shotPending ? 'Taking screenshot…' : 'Take screenshot'),
+      sc.watching ? h('button', { onclick: () => stopWatch() }, 'Stop viewing') : h('button', { onclick: call('watch') }, 'View live'),
+      h('button.danger', { onclick: call('disable') }, 'Turn off'),
+    ];
+    buttons.replaceChildren(...controls);
+    if (sc.watching) {
+      text.textContent = 'Viewing live.';
+      if (!img) phone.replaceChildren(h('p', null, 'Waiting for the first picture…'));
       watch();
-    } else if (st === 'requested') {
-      text.textContent = 'Request sent. It shows as a notification on the phone for 2 minutes.';
-      buttons.replaceChildren(h('button', { onclick: post('stop') }, 'Cancel request'));
     } else {
-      text.textContent = !s.online ? 'The phone is offline, so it cannot get a request right now.' : ENDINGS[s.screen.reason] || 'Ask to see what is on the phone right now.';
-      buttons.replaceChildren(h('button.main', { onclick: post('start'), disabled: !s.online }, s.screen.reason ? 'Ask again' : 'Ask to see screen'));
+      if (img) { ctl?.abort(); img = null; }
+      phone.replaceChildren(h('p', null, 'Ready. Choose an option on the right.'));
+      text.textContent = 'Screen viewing is ready on the phone.';
     }
   }
   async function loadShots() {
@@ -392,7 +416,7 @@ function screenView(body) {
       if (!items.length) shots.replaceChildren(h('p.soft.small', null, 'None yet.'));
     } catch (e) { toast(e.message); }
   }
-  leave = () => { stopped = true; ctl?.abort(); };
+  leave = () => { stopped = true; ctl?.abort(); if (status.screen.watching) navigator.sendBeacon?.('/api/screen/unwatch'); };
   onStatus = draw; draw(status); loadShots();
   refresh = (what) => { if (what === 'screenshot') { loadShots(); toast('Screenshot saved'); } };
 }
