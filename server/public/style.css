@@ -80,6 +80,11 @@ nav button[aria-current=page] { color: var(--ink); font-weight: 600; border-colo
   .chats { grid-template-columns: 1fr; } .chats .thread, .chats.open .chatlist { display: none; } .chats.open .thread { display: flex; } .back { display: inline-block; }
 }
 
+.map { height: 60vh; min-height: 320px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; z-index: 0; }
+.leaflet-container { background: var(--night); font: inherit; }
+.place { padding: 12px 18px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 90px 1fr; gap: 2px 14px; }
+.place:first-child { border-top: 0; }
+.place time { color: var(--soft); font-size: .875rem; }
 .app-row { padding: 15px 18px; border-top: 1px solid var(--line); }
 .app-row:first-child { border-top: 0; }
 .app-top { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; margin-bottom: 8px; }

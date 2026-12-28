@@ -102,6 +102,25 @@ test('chats: grouped by contact and group, in order, paged', async () => {
   assert.equal(a.items.at(-1).text, 'message 119'); assert.equal(a.items[0].text, 'message 70'); assert.equal(b.items.at(-1).text, 'message 69');
   assert.equal((await fetch(B + '/api/chats')).status, 401);
 });
+test('locations: stored, validated, searchable by date; locate request reaches the phone', async () => {
+  const locs = [
+    { id: 'g1', lat: 19.076, lng: 72.8777, accuracy: 25, time: noon },
+    { id: 'g2', lat: 19.08, lng: 72.88, accuracy: 10, time: noon + 60000 },
+    { id: 'bad', lat: 999, lng: 0, accuracy: 5, time: noon },
+  ];
+  for (let i = 0; i < 2; i++) assert.equal((await phone('/device/events', { locations: locs })).status, 200);
+  const items = (await web('GET', '/api/locations')).body.items;
+  assert.equal(items.length, 2, 'the out-of-range point is rejected, duplicates ignored');
+  assert.equal(items[0].id, 'g2');
+  assert.equal((await web('GET', `/api/locations?from=${noon + 30000}&to=${noon + 90000}`)).body.items.length, 1);
+  // locate request is passed to the phone and cleared once a fix arrives
+  const r = await web('POST', '/api/locate');
+  assert.equal(r.status, 200);
+  assert.equal((await phone('/device/poll', { v: 0, status: STATUS })).body.locate, true);
+  await phone('/device/events', { locations: [{ id: 'g3', lat: 19.081, lng: 72.881, accuracy: 8, time: noon + 120000 }] });
+  assert.equal((await phone('/device/poll', { v: 0, status: STATUS })).body.locate, false, 'cleared after the fix');
+  assert.equal((await fetch(B + '/api/locations')).status, 401);
+});
 test('sms and calls: stored once, searchable, by date', async () => {
   const sms = [{ id: 's1', number: '+919800000001', name: 'Papa', text: 'Reached?', sent: false, time: noon }, { id: 's2', number: '+919800000001', name: 'Papa', text: 'Yes', sent: true, time: noon + 1 }];
   const calls = [{ id: 'k1', number: '+919800000002', name: '', kind: 'missed', seconds: 0, time: noon }, { id: 'k2', number: '', name: '', kind: 'odd', seconds: 5, time: noon + 86400000 }];

@@ -79,7 +79,8 @@ final class Phone {
                 .put("showNotices", canShowNotices(c))
                 .put("batteryUnrestricted", isBatteryUnrestricted(c))
                 .put("silentReady", canSilentCapture(c))
-                .put("chatAccess", canReadChats(c));
+                .put("chatAccess", canReadChats(c))
+                .put("locationAccess", Locator.canLocate(c));
     }
 
     static String appName(Context c, String pkg) {

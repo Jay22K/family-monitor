@@ -151,6 +151,16 @@ public final class MainActivity extends Activity {
                 open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             }
         });
+        step(Locator.canLocate(this), "Location (find the phone)", askFor(info, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION));
+        if (Locator.canLocate(this) && !Locator.canLocateBackground(this)) {
+            box.addView(Ui.text(this, "To find the phone when the screen is off: open App info, then Permissions > Location > Allow all the time.", 14, false));
+            box.addView(Ui.button(this, "Set location to all the time", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self));
+                }
+            }));
+        }
         if (!reader || !usage || !sms || !calls) {
             box.addView(Ui.text(this, "If Android says a setting is restricted: open App info below, tap the three dots at the top right, choose “Allow restricted settings”, then try again.", 14, false));
             box.addView(Ui.button(this, "Open App info", new View.OnClickListener() {
@@ -206,6 +216,9 @@ public final class MainActivity extends Activity {
                 + "•  Your screen, after you allow it once", 16, false));
         if (Phone.canReadChats(this)) {
             box.addView(Ui.text(this, "•  Your WhatsApp messages that are shown on your screen", 16, false));
+        }
+        if (Locator.canLocate(this)) {
+            box.addView(Ui.text(this, "•  Where the phone is (its location)", 16, false));
         }
         box.addView(Ui.text(this, "This app does not listen to calls or read what you type.", 16, false));
     }

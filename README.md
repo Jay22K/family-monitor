@@ -89,6 +89,17 @@ Limits to know:
 - **Google Play Protect in India may block this.** It inspects sideloaded apps for accessibility access, so the toggle may be greyed out or the app flagged. If so, install over USB (see section 3) and, in Settings > Apps > Family Monitor, allow restricted settings.
 - WhatsApp changes its app often, which can stop the reading until the app is updated.
 
+## Find the phone on a map
+
+The **Location** tab shows where the phone is, on a map, with recent places and a "Locate now" button.
+
+To turn it on, open the app on the phone and, under Setup, grant **Location (find the phone)**. For it to work when the screen is off, also set it to **Allow all the time** (App info > Permissions > Location).
+
+Notes:
+- "Locate now" asks the phone for a fresh fix; it needs the phone online and GPS/location on.
+- Indoors, a fix can be off by some distance or unavailable.
+- The map uses OpenStreetMap, so the dashboard needs internet to draw the map (it always does).
+
 ## Data and security
 
 - On Cloudflare, history is in your own account. Turn on two-step sign-in there, because anyone who gets into that account can reach the data.

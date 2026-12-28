@@ -95,7 +95,7 @@ function gate(setup) {
 }
 
 // ---------- shell ----------
-const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', phone: 'Phone setup' };
+const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', location: 'Location', phone: 'Phone setup' };
 function openDashboard() {
   const head = h('.who'), warn = h('div'), body = h('main');
   const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
@@ -103,7 +103,7 @@ function openDashboard() {
     leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
     for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
     body.replaceChildren();
-    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, phone: phoneView })[id](body);
+    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, location: locationView, phone: phoneView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
     h('header', null, h('img', { src: '/icon.svg', alt: '' }), head,
@@ -132,7 +132,7 @@ function openDashboard() {
     else onStatus(status);
   });
   events.addEventListener('notifications', (e) => refresh('notifications', JSON.parse(e.data)));
-  for (const name of ['usage', 'sms', 'calls', 'screenshot', 'paired']) events.addEventListener(name, () => refresh(name));
+  for (const name of ['usage', 'sms', 'calls', 'location', 'screenshot', 'paired']) events.addEventListener(name, () => refresh(name));
   events.onerror = () => {
     head.querySelector('.state')?.replaceChildren(h('span.dot'), 'Connection to the server lost, retrying');
     if (events?.readyState === EventSource.CLOSED) start();
@@ -331,6 +331,59 @@ function activityView(body, messagingOnly) {
   load();
   const live = debounce(load, 800);
   refresh = (what) => { if ((what === 'usage' || what === 'notifications') && day === midnight(Date.now())) live(); };
+}
+
+// ---------- location ----------
+function locationView(body) {
+  const info = h('p.soft'), mapEl = h('.map'), list = h('.card.list');
+  const btn = h('button.main', { onclick: act(async () => { await api('POST', '/api/locate'); toast('Asking the phone for its location now\u2026'); }) }, 'Locate now');
+  body.append(h('.bar', null, btn, dayPicker(() => load(), true), info), mapEl, list,
+    h('p.soft.small', { style: 'margin-top:12px' }, 'Needs location turned on in the app, set to \u201cAllow all the time.\u201d Indoors a fix can be off by some distance, or unavailable.'));
+  let map = null, layer = null, run = 0;
+  function ensureMap() {
+    if (!map) {
+      map = L.map(mapEl, { attributionControl: true });
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '\u00a9 OpenStreetMap' }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+      map.setView([20, 0], 2);
+      setTimeout(() => map && map.invalidateSize(), 120);
+    }
+    return map;
+  }
+  async function load() {
+    const mine = ++run, p = new URLSearchParams();
+    if (!allDays) { p.set('from', day); p.set('to', addDays(day, 1)); }
+    try {
+      const { items } = await api('GET', '/api/locations?' + p);
+      if (mine !== run) return;
+      ensureMap(); layer.clearLayers();
+      if (!items.length) {
+        info.textContent = allDays ? 'No location recorded yet.' : 'No location on this day.';
+        list.replaceChildren(h('.empty', null, 'Nothing here. Tap Locate now when the phone is online.'));
+        return;
+      }
+      const latest = items[0];
+      info.textContent = `Last seen ${ago(latest.time)}${latest.accuracy ? `, within about ${Math.round(latest.accuracy)} m` : ''}.`;
+      const pts = items.map((x) => [x.lat, x.lng]);
+      if (items.length > 1) L.polyline(pts, { color: '#1f4b7a', weight: 2, opacity: .5 }).addTo(layer);
+      for (let i = items.length - 1; i >= 0; i--) {
+        const x = items[i], newest = i === 0;
+        if (newest && x.accuracy) L.circle([x.lat, x.lng], { radius: x.accuracy, color: '#c65d14', weight: 1, fillOpacity: .12 }).addTo(layer);
+        L.circleMarker([x.lat, x.lng], { radius: newest ? 8 : 4, color: newest ? '#c65d14' : '#1f4b7a', fillColor: newest ? '#e07a2f' : '#1f4b7a', fillOpacity: newest ? 1 : .6, weight: 2 })
+          .addTo(layer).bindPopup(`${new Date(x.time).toLocaleString()}${x.accuracy ? `<br>within ~${Math.round(x.accuracy)} m` : ''}`);
+      }
+      map.fitBounds(L.latLngBounds(pts).pad(0.3), { maxZoom: 17 });
+      list.replaceChildren(...items.map((x) => h('.place', null,
+        h('time', null, clock(x.time)),
+        h('div', null, h('div', null, `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}`),
+          h('a.small', { href: `https://www.openstreetmap.org/?mlat=${x.lat}&mlon=${x.lng}#map=17/${x.lat}/${x.lng}`, target: '_blank', rel: 'noopener' }, 'Open in map'),
+          x.accuracy ? h('span.soft.small', null, `  \u00b7 within ~${Math.round(x.accuracy)} m`) : null))));
+    } catch (e) { if (mine === run) toast(e.message); }
+  }
+  leave = () => { if (map) { map.remove(); map = null; } };
+  load();
+  const live = debounce(load, 600);
+  refresh = (what) => { if (what === 'location' && (allDays || day === midnight(Date.now()))) live(); };
 }
 
 // ---------- screen ----------

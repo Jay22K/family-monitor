@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS s_time ON sms (time);
 CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, number TEXT, name TEXT, kind TEXT, seconds INTEGER, time INTEGER);
 CREATE INDEX IF NOT EXISTS c_time ON calls (time);
 CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, taken_at INTEGER);
+CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, lat REAL, lng REAL, accuracy REAL, time INTEGER);
+CREATE INDEX IF NOT EXISTS l_time ON locations (time);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
 
@@ -43,7 +45,7 @@ const HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 const HEADERS_FOR_PAGES = { ...HEADERS, 'Cache-Control': 'no-cache' };
 function isPrivateIp(ip) {
@@ -112,6 +114,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   let touched = false;                      // a parent has enabled or disabled it in this server run
   let phoneReady = false;
   let phoneSilent = false;                  // the phone can capture with no tap (one-time ADB grant in place)
+  let locateWanted = false;                 // the parent asked for a fresh location fix now
   let shot = null;                          // pending screenshot id
   let frame = null, frameSeq = 0;
   // Restore whether the parent had screen viewing on, so it survives a server restart.
@@ -178,6 +181,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     v: version,
     screen: { want: screen.desired, stream: screen.desired === 'on' && screen.watching && phoneReady, id: screen.id },
     shot: screen.desired === 'on' && phoneReady ? shot : null,
+    locate: locateWanted,
   });
 
   setInterval(() => {
@@ -194,6 +198,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     const cut = Date.now() - RETENTION_DAYS * 86400000;
     q('DELETE FROM notifications WHERE posted_at < ?').run(cut);
     q('DELETE FROM usage WHERE end_at < ?').run(cut);
+    q('DELETE FROM locations WHERE time < ?').run(cut);
     q('DELETE FROM sms WHERE time < ?').run(cut);
     q('DELETE FROM calls WHERE time < ?').run(cut);
     q('DELETE FROM sessions WHERE expires < ?').run(Date.now());
@@ -308,6 +313,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       const us = Array.isArray(b.usage) ? b.usage.slice(0, 500) : [];
       const ms = Array.isArray(b.sms) ? b.sms.slice(0, 500) : [];
       const cs = Array.isArray(b.calls) ? b.calls.slice(0, 500) : [];
+      const locs = Array.isArray(b.locations) ? b.locations.slice(0, 200) : [];
       const added = [];
       db.transaction(() => {
         for (const n of ns) {
@@ -323,6 +329,11 @@ function createApp({ db, shots, env, lanAddresses }) {
           if (str(c.id, 64)) q('INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?, ?, ?)').run(str(c.id, 64), str(c.number, 100), str(c.name, 200),
             CALL_KINDS.includes(c.kind) ? c.kind : 'missed', Math.min(time(c.seconds || 0), 604800), time(c.time));
         }
+        for (const l of locs) {
+          const lat = Number(l.lat), lng = Number(l.lng);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
+          q('INSERT OR IGNORE INTO locations VALUES (?, ?, ?, ?, ?)').run(str(l.id, 64) || (time(l.time) + ':' + lat.toFixed(5)), lat, lng, Math.max(0, Number(l.accuracy) || 0), time(l.time));
+        }
         for (const u of us) {
           const start = time(u.start), end = time(u.end), pkg = str(u.pkg, 200);
           if (!pkg || end <= start) continue;
@@ -336,6 +347,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       if (us.length) send('usage', {});
       if (ms.length) send('sms', {});
       if (cs.length) send('calls', {});
+      if (locs.length) { locateWanted = false; send('location', {}); changed(); }
       reply(res, 200, { ok: true });
     },
 
@@ -446,7 +458,7 @@ function createApp({ db, shots, env, lanAddresses }) {
     async 'DELETE /api/device'(req, res) {
       resetScreen();
       for (const s of q('SELECT id FROM screenshots').all()) removeShot(s.id);
-      for (const t of ['device', 'notifications', 'usage', 'sms', 'calls']) db.exec('DELETE FROM ' + t);
+      for (const t of ['device', 'notifications', 'usage', 'sms', 'calls', 'locations']) db.exec('DELETE FROM ' + t);
       setPairing(null);
       changed();
       reply(res, 200, { ok: true });
@@ -510,6 +522,16 @@ function createApp({ db, shots, env, lanAddresses }) {
     },
     async 'GET /api/apps'(req, res) {
       reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications GROUP BY pkg ORDER BY app COLLATE NOCASE').all() });
+    },
+
+    async 'GET /api/locations'(req, res, url) {
+      const [from, to] = range(url);
+      reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, time FROM locations WHERE time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(from, to) });
+    },
+    async 'POST /api/locate'(req, res) {
+      if (!isOnline(device())) throw new HttpError(409, 'The phone is offline, so it cannot be located right now.');
+      if (!locateWanted) { locateWanted = true; changed(); }
+      reply(res, 200, { ok: true });
     },
 
     // Turn screen viewing on. The phone shows the one-time Allow dialog the first time (and after it restarts).

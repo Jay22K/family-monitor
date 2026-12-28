@@ -100,17 +100,18 @@ final class Store extends SQLiteOpenHelper {
         JSONArray usage = new JSONArray();
         JSONArray sms = new JSONArray();
         JSONArray calls = new JSONArray();
+        JSONArray locations = new JSONArray();
         Cursor c = getReadableDatabase().rawQuery("SELECT seq, kind, body FROM queue ORDER BY seq LIMIT 100", null);
         try {
             while (c.moveToNext()) {
                 b.rows.add(c.getLong(0));
                 String kind = c.getString(1);
-                (kind.equals("usage") ? usage : kind.equals("sms") ? sms : kind.equals("call") ? calls : notifications).put(new JSONObject(c.getString(2)));
+                (kind.equals("usage") ? usage : kind.equals("sms") ? sms : kind.equals("call") ? calls : kind.equals("location") ? locations : notifications).put(new JSONObject(c.getString(2)));
             }
         } finally {
             c.close();
         }
-        b.body.put("notifications", notifications).put("usage", usage).put("sms", sms).put("calls", calls);
+        b.body.put("notifications", notifications).put("usage", usage).put("sms", sms).put("calls", calls).put("locations", locations);
         return b;
     }
 

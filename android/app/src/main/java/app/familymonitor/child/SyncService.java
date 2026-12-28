@@ -14,6 +14,7 @@ import android.content.pm.ResolveInfo;
 import android.content.BroadcastReceiver;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.location.Location;
 import android.database.ContentObserver;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -88,6 +89,25 @@ public final class SyncService extends Service {
         if (s != null) s.reconnect();
     }
 
+    private void enqueueLocation(Location l) {
+        if (l == null) return;
+        try {
+            Store.get(this).enqueue("location", String.valueOf(l.getTime() > 0 ? l.getTime() : System.currentTimeMillis()), Locator.toJson(l));
+        } catch (Exception e) {
+            Log.w(TAG, "Could not store location", e);
+        }
+    }
+
+    private void requestFreshLocation() {
+        Locator.fresh(this, new Locator.Cb() {
+            @Override
+            public void got(Location l) {
+                enqueueLocation(l);
+                run(upload);
+            }
+        });
+    }
+
     /** Opens the (invisible) consent activity; with the ADB grant it returns instantly, with no dialog. */
     private void silentArm() {
         if (System.currentTimeMillis() - lastArmAttempt < 15000) return;
@@ -120,7 +140,9 @@ public final class SyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(NOTICE_ID, notice(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        if (Locator.canLocate(this)) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+        startForeground(NOTICE_ID, notice(), fgsType);
         if (!Store.get(this).isPaired()) {
             stopSelf();
             return START_NOT_STICKY;
@@ -292,6 +314,8 @@ public final class SyncService extends Service {
             if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
         }
 
+        if (state.optBoolean("locate", false)) requestFreshLocation();
+
         String shot = state.isNull("shot") ? null : state.getString("shot");
         if (shot != null && !shot.equals(handledShot) && ScreenService.isReady()) {
             handledShot = shot;
@@ -354,6 +378,7 @@ public final class SyncService extends Service {
             } catch (Exception e) {
                 Log.e(TAG, "Could not read calls or SMS", e);
             }
+            enqueueLocation(Locator.lastKnown(SyncService.this));
             upload.run();
         }
     };
