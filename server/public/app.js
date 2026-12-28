@@ -125,7 +125,7 @@ function openDashboard() {
       !p.usageAccess && 'Usage access is off, so app activity is not recorded.',
       p.smsAccess === false && 'SMS access is off, so SMS messages are not recorded.',
       p.callAccess === false && 'Call log access is off, so calls are not recorded.',
-      !p.showNotices && 'The app cannot show notices, so your child will not see screen requests.',
+      !p.showNotices && !p.silentReady && 'Notifications are off, so one-tap screen requests cannot appear. Use silent screen mode, or allow notifications, to use screen viewing.',
       !p.batteryUnrestricted && 'Battery use is restricted, so the phone may drop offline.'].filter(Boolean) : [];
     warn.replaceChildren(...(missing.length ? [h('.warn', null, h('b', null, 'Fix these in the app on the phone'), h('ul', null, missing.map((m) => h('li', null, m))))] : []));
     if (first) { first = false; go(status.paired ? view : 'phone'); }
