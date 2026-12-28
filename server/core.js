@@ -45,7 +45,7 @@ const HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://*.tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data: https://*.basemaps.cartocdn.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 const HEADERS_FOR_PAGES = { ...HEADERS, 'Cache-Control': 'no-cache' };
 function isPrivateIp(ip) {

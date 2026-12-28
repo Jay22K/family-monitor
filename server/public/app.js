@@ -343,7 +343,7 @@ function locationView(body) {
   function ensureMap() {
     if (!map) {
       map = L.map(mapEl, { attributionControl: true });
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '\u00a9 OpenStreetMap' }).addTo(map);
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '\u00a9 OpenStreetMap contributors \u00a9 CARTO' }).addTo(map);
       layer = L.layerGroup().addTo(map);
       map.setView([20, 0], 2);
       setTimeout(() => map && map.invalidateSize(), 120);
