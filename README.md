@@ -98,7 +98,7 @@ To turn it on, open the app on the phone and, under Setup, grant **Location (fin
 Notes:
 - "Locate now" asks the phone for a fresh fix; it needs the phone online and GPS/location on.
 - Indoors, a fix can be off by some distance or unavailable.
-- The map uses Carto's free basemap (OpenStreetMap data), so the dashboard needs internet to draw the map. To use a different map provider, change the one tile URL in server/public/app.js (the L.tileLayer line) and the img-src in server/core.js.
+- The map uses Esri's free street tiles (no API key), so the dashboard needs internet to draw the map. To change map provider, edit the one L.tileLayer line in server/public/app.js and the img-src in server/core.js.
 
 ## Data and security
 
