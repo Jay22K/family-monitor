@@ -170,6 +170,12 @@ public final class MainActivity extends Activity {
                 }
             }));
         }
+        // Listening: lets a parent hear the child when a call is hard. Always shows a notice while on.
+        box.addView(Ui.text(this, "Listening", 18, true));
+        step(Phone.canListen(this), "Microphone (so your parent can listen when you can't call)",
+                askFor(info, Manifest.permission.RECORD_AUDIO));
+        box.addView(Ui.text(this, "When your parent turns on Listen, your phone shows a notice the whole time and you can tap Stop. Nothing is recorded or saved.", 14, false));
+
         // Optional: silent screen viewing (no tap each time). Needs the one-time ADB grant.
         boolean silent = Phone.canSilentCapture(this);
         boolean overlay = Phone.canDrawOverlay(this);

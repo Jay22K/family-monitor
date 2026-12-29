@@ -39,6 +39,11 @@ final class Phone {
         return false;
     }
 
+    /** The parent can use "Listen" only once the child has granted microphone access. */
+    static boolean canListen(Context c) {
+        return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
     static boolean canShowNotices(Context c) {
         return c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 && c.getSystemService(NotificationManager.class).areNotificationsEnabled();
@@ -80,6 +85,7 @@ final class Phone {
                 .put("batteryUnrestricted", isBatteryUnrestricted(c))
                 .put("silentReady", canSilentCapture(c))
                 .put("chatAccess", canReadChats(c))
+                .put("micAccess", canListen(c))
                 .put("locationAccess", Locator.canLocate(c));
     }
 

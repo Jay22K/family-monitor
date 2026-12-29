@@ -101,7 +101,7 @@ function gate(setup) {
 }
 
 // ---------- shell ----------
-const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', location: 'Location', phone: 'Phone setup' };
+const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', listen: 'Listen', location: 'Location', phone: 'Phone setup' };
 function openDashboard() {
   const head = h('.who'), warn = h('div'), body = h('main');
   const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
@@ -109,7 +109,7 @@ function openDashboard() {
     leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
     for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
     body.replaceChildren();
-    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, location: locationView, phone: phoneView })[id](body);
+    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, listen: listenView, location: locationView, phone: phoneView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
     h('header.hero', null, head,
@@ -527,6 +527,75 @@ function screenView(body) {
   leave = () => { stopped = true; ctl?.abort(); if (status && status.screen.watching) navigator.sendBeacon?.(withDev('/api/screen/unwatch')); };
   onStatus = draw; draw(status); loadShots();
   refresh = (what) => { if (what === 'screenshot') { loadShots(); toast('Screenshot saved'); } };
+}
+
+// ---------- listen ----------
+function listenView(body) {
+  let ctx = null, playing = false, stopped = false, seq = 0, nextTime = 0;
+  const text = h('p'), warn = h('div'), buttons = h('.bar'), note = h('p.soft.small');
+  body.append(h('.screen', null, h('.card.stack', null, h('h2', null, 'Listen'), text, warn, buttons, note)));
+  const sleep = (ms) => new Promise((k) => setTimeout(k, ms));
+
+  function ensureCtx() {
+    if (!ctx || ctx.state === 'closed') { ctx = new (window.AudioContext || window.webkitAudioContext)(); nextTime = 0; }
+    if (ctx.state === 'suspended') ctx.resume();
+  }
+  // Decode a 16 kHz mono PCM16 chunk and schedule it to play right after the previous one.
+  function schedule(arrayBuffer) {
+    if (!ctx || ctx.state === 'closed') return;
+    const pcm = new Int16Array(arrayBuffer);
+    if (!pcm.length) return;
+    const ab = ctx.createBuffer(1, pcm.length, 16000), ch = ab.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (nextTime < now + 0.08) nextTime = now + 0.08;   // (re)sync if we just started or fell behind
+    src.start(nextTime); nextTime += ab.duration;
+  }
+  async function playLoop() {
+    if (playing) return; playing = true; seq = 0; nextTime = 0;
+    while (!stopped && status && status.listen.on) {
+      try {
+        const r = await fetch(withDev('/api/audio?after=' + seq));
+        if (r.status === 200) { seq = r.headers.get('X-Audio-Seq'); schedule(await r.arrayBuffer()); }
+        else if (r.status === 409) break;
+        else if (r.status !== 204) await sleep(600);
+      } catch { if (!stopped) await sleep(600); }
+    }
+    playing = false;
+  }
+  const tryPlay = () => { if (status && status.listen.on && ctx && ctx.state === 'running') playLoop(); };
+  const turnOn = act(async () => { ensureCtx(); await api('POST', withDev('/api/listen/on')); });
+  const turnOff = act(async () => { await api('POST', withDev('/api/listen/off')); });
+
+  function draw(s) {
+    if (!s) { text.textContent = 'No phone connected yet.'; buttons.replaceChildren(); warn.replaceChildren(); note.textContent = ''; return; }
+    const on = s.listen.on, mic = s.phone.micAccess;
+    warn.replaceChildren(...(on && mic === false
+      ? [h('.warn', null, h('b', null, 'Microphone access is off on the phone'),
+        h('p.small', null, 'Open the app on ' + (s.name || s.model) + ', go to Listening, and turn on Microphone. Until then there is nothing to hear.'))]
+      : []));
+    note.textContent = on
+      ? 'While this is on, ' + (s.name || s.model) + ' shows a notice that you are listening, and your child can tap Stop. Nothing is recorded or saved.'
+      : 'Turn this on to hear your child live — useful when making a call is hard for them. Their phone clearly shows that you are listening; it is never hidden.';
+    if (!on) {
+      stopped = true;
+      text.textContent = !s.online ? 'The phone is offline right now. You can still start; it will connect when the phone is back.' : 'Listening is off.';
+      buttons.replaceChildren(h('button.main', { onclick: turnOn }, 'Start listening'));
+      return;
+    }
+    stopped = false;
+    const running = ctx && ctx.state === 'running';
+    text.textContent = !s.online ? 'Waiting for the phone to come online…' : running ? 'Listening… you should hear sound now.' : 'Listening is on.';
+    buttons.replaceChildren(...[
+      running ? null : h('button.main', { onclick: act(async () => { ensureCtx(); tryPlay(); draw(status); }) }, 'Tap to hear'),
+      h('button.danger', { onclick: turnOff }, 'Stop listening'),
+    ].filter(Boolean));
+    tryPlay();
+  }
+  // Leaving the tab stops the microphone, so the phone's mic is never on with nobody listening.
+  leave = () => { stopped = true; if (ctx) ctx.close().catch(() => {}); if (status && status.listen.on) navigator.sendBeacon?.(withDev('/api/listen/off')); };
+  onStatus = draw; draw(status);
 }
 
 // ---------- phone setup ----------

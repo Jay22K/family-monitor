@@ -15,7 +15,7 @@ There are two parts: the **Android app** on the child's phone, and the **server 
 
 **Server.** A single Node.js process (Node 22.13+). It uses the built-in `node:sqlite` database and `node:http` — no npm packages for the core server. All the logic lives in `server/core.js`, which is platform-independent and shared by two front ends: `server/server.js` (plain Node, used by Render and by running it on your own computer) and `cloudflare/worker.js` (Cloudflare Workers). The dashboard single-page app is `server/public/app.js`.
 
-**Phone → server.** The app runs a persistent foreground service (`SyncService`) that **long-polls** `POST /device/poll` to receive commands from the parent (for example "start screen viewing" or "send a location now"), and **batches uploads** to `POST /device/events` (notifications, app-usage sessions, SMS, calls, locations). Screen frames go to `POST /device/screen` / `POST /device/frame`, screenshots to `POST /device/shot`. Pairing is `POST /device/pair`.
+**Phone → server.** The app runs a persistent foreground service (`SyncService`) that **long-polls** `POST /device/poll` to receive commands from the parent (for example "start screen viewing", "start listening" or "send a location now"), and **batches uploads** to `POST /device/events` (notifications, app-usage sessions, SMS, calls, locations). Screen frames go to `POST /device/screen` / `POST /device/frame`, screenshots to `POST /device/shot`, and microphone chunks to `POST /device/audio` (a separate `ListenService` with a `microphone` foreground type and its own visible notice). Pairing is `POST /device/pair`.
 
 **Server → dashboard.** The dashboard subscribes to **Server-Sent Events** at `GET /api/events` and updates live when new data arrives (notifications, usage, sms, calls, location, screenshot, pairing). Dashboard data endpoints: `/api/notifications`, `/api/activity`, `/api/sms`, `/api/calls`, `/api/chats`, `/api/chat`, `/api/apps`, `/api/locations`, plus `/api/locate` and the `/api/screen/*` controls.
 
@@ -42,6 +42,7 @@ Managing phones is all on the **Phone setup** tab. Each phone can be given a **n
 - **Messaging** — per-app messaging activity.
 - **All apps** — which apps were opened, for how long, with notification counts.
 - **Screen** — live view and screenshots during an authorized session (see below).
+- **Listen** — hear your child live, for when making a call is hard (see below).
 - **Location** — the phone on a map, recent places, and a "Locate now" button.
 - **Phone setup** — pairing code, device status, and which permissions are on or off. The dashboard warns you if any is switched off later.
 
@@ -108,6 +109,18 @@ To add another child's phone, repeat these steps on that phone with a **new** pa
 
   Then, under Screen viewing, turn on **Appear on top**. Limits that cannot be removed on a non-rooted phone: some Samsung One UI versions ignore or reset the grant; live view pauses while the phone is locked and resumes on unlock; and Android still shows its own screen-cast icon while viewing.
 - Some apps appear black in screen sharing because they block capture.
+
+## Listen (hear your child)
+
+The **Listen** tab lets you hear your child live — meant for a child who finds it hard to make a call. One switch: **Start listening** streams the phone's microphone to your dashboard; **Stop listening** ends it. Your child does nothing on their end.
+
+This is deliberately **not** a hidden bug, and it can't be:
+
+- While it's on, the phone shows a standing high-priority notice ("Your parent is listening"), and your child can tap **Stop** on it at any time.
+- Android itself shows its microphone indicator (the green dot and privacy panel) the whole time, which no app can remove.
+- Audio is streamed and played, never recorded or written to disk.
+
+Setup: in the app on the phone, under **Listening**, grant **Microphone** (it's a normal runtime permission). If it's off, the dashboard tells you. Leaving the Listen tab turns the microphone back off, so it's never on with nobody listening. Audio is low-latency 16 kHz voice quality.
 
 ## WhatsApp chats (both sides)
 

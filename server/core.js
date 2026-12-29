@@ -151,9 +151,12 @@ function createApp({ db, shots, env, lanAddresses }) {
       screen: { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 },
       touched: false, phoneReady: false, phoneSilent: false, locateWanted: false,
       shot: null, frame: null, frameSeq: 0,
-      phoneWaiters: new Set(), frameWaiters: new Set(),
+      // Live audio ("Listen"): the parent can hear the child; the child's phone shows a clear notice.
+      listen: 'off', listenAt: 0, audio: [], audioSeq: 0,
+      phoneWaiters: new Set(), frameWaiters: new Set(), audioWaiters: new Set(),
     };
     if (metaGet('screenDesired:' + id) === 'on') { L.screen.desired = 'on'; L.screen.id = token(); L.touched = true; }
+    if (metaGet('listenDesired:' + id) === 'on') L.listen = 'on';
     return L;
   }
   const live = (id) => { let L = lives.get(id); if (!L) { L = newLive(id); lives.set(id, L); } return L; };
@@ -169,6 +172,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       online: isOnline(d), lastSeen: d.last_seen, pairedAt: d.paired_at,
       phone: JSON.parse(d.status || '{}'),
       screen: { desired: L.screen.desired, ready: L.phoneReady && isOnline(d), silent: L.phoneSilent, watching: L.screen.watching, reason: L.screen.reason, startedAt: L.screen.startedAt, shotPending: !!L.shot },
+      listen: { on: L.listen === 'on', startedAt: L.listenAt },
     };
   }
   const devicesPayload = () => ({ devices: allDevices().map(deviceStatus), retentionDays: RETENTION_DAYS });
@@ -186,6 +190,19 @@ function createApp({ db, shots, env, lanAddresses }) {
     pushStatus(id);
   }
   const wakeFrames = (L) => { for (const w of [...L.frameWaiters]) w(); };
+  const wakeAudio = (L) => { for (const w of [...L.audioWaiters]) w(); };
+  // The parent turns listening on or off for one phone. 'on' has the phone stream its microphone,
+  // openly: the child's phone shows a standing "listening" notice the whole time.
+  function setListen(id, on) {
+    const L = live(id);
+    if ((L.listen === 'on') === on) return;
+    L.listen = on ? 'on' : 'off';
+    L.listenAt = on ? Date.now() : 0;
+    L.audio = []; L.audioSeq = 0;      // start each session fresh
+    metaSet('listenDesired:' + id, L.listen);
+    wakeAudio(L);
+    changed(id);
+  }
   // The parent turns screen viewing on or off for one phone. 'on' keeps the permission alive on it.
   function setDesired(id, desired, reason) {
     const L = live(id);
@@ -225,6 +242,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       screen: { want: L.screen.desired, stream: L.screen.desired === 'on' && L.screen.watching && L.phoneReady, id: L.screen.id },
       shot: L.screen.desired === 'on' && L.phoneReady ? L.shot : null,
       locate: L.locateWanted,
+      listen: L.listen === 'on',
     };
   };
 
@@ -346,6 +364,7 @@ function createApp({ db, shots, env, lanAddresses }) {
         ...('smsAccess' in s ? { smsAccess: !!s.smsAccess, callAccess: !!s.callAccess } : {}),
         ...('sharingReady' in s ? { sharingReady: !!s.sharingReady } : {}),
         ...('silentReady' in s ? { silentReady: !!s.silentReady } : {}),
+        ...('micAccess' in s ? { micAccess: !!s.micAccess } : {}),
       }), d.id);
       if ('silentReady' in s) L.phoneSilent = !!s.silentReady;
       if ('sharingReady' in s) setPhoneReady(d.id, !!s.sharingReady); else pushStatus(d.id);
@@ -436,6 +455,30 @@ function createApp({ db, shots, env, lanAddresses }) {
       L.shot = null;
       changed(d.id);
       send('screenshot', { deviceId: d.id, id });
+      reply(res, 200, { ok: true });
+    },
+
+    // The child stopped listening from the phone's notice.
+    async 'POST /device/listen'(req, res) {
+      const d = requireDevice(req);
+      const b = await json(req);
+      seen(d.id);
+      if (b.event === 'stopped') setListen(d.id, false);
+      reply(res, 200, phoneState(d.id));
+    },
+
+    // The phone streams short microphone chunks here while listening is on. Nothing is written to disk;
+    // chunks live in a small in-memory ring and are handed to the dashboard, then dropped.
+    async 'POST /device/audio'(req, res) {
+      const d = requireDevice(req);
+      const L = live(d.id);
+      if (L.listen !== 'on') throw new HttpError(409, 'Listening is off');
+      const b = await readBody(req, 512 * 1024);
+      L.audioSeq++;
+      L.audio.push({ seq: L.audioSeq, buf: b });
+      while (L.audio.length > 24) L.audio.shift();   // keep only the last few seconds
+      seen(d.id);
+      wakeAudio(L);
       reply(res, 200, { ok: true });
     },
   };
@@ -538,6 +581,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       for (const t of ['notifications', 'usage', 'sms', 'calls', 'locations']) q(`DELETE FROM ${t} WHERE device_id = ?`).run(d.id);
       q('DELETE FROM device WHERE id = ?').run(d.id);
       q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
+      q('DELETE FROM meta WHERE key = ?').run('listenDesired:' + d.id);
       lives.delete(d.id);
       send('devices', devicesPayload());
       reply(res, 200, { ok: true });
@@ -614,6 +658,27 @@ function createApp({ db, shots, env, lanAddresses }) {
       if (!isOnline(deviceRow(d.id))) throw new HttpError(409, 'The phone is offline, so it cannot be located right now.');
       if (!L.locateWanted) { L.locateWanted = true; changed(d.id); }
       reply(res, 200, { ok: true });
+    },
+
+    // Listen: hear the child live. The child's phone shows a standing notice while this is on.
+    async 'POST /api/listen/on'(req, res, url) { const d = pick(url); setListen(d.id, true); reply(res, 200, deviceStatus(deviceRow(d.id))); },
+    async 'POST /api/listen/off'(req, res, url) { const d = pick(url); setListen(d.id, false); reply(res, 200, deviceStatus(deviceRow(d.id))); },
+    // Long-poll for the next audio chunk after a given sequence number; 204 if none arrives in time.
+    async 'GET /api/audio'(req, res, url) {
+      const d = pick(url), L = live(d.id);
+      if (L.listen !== 'on') throw new HttpError(409, 'Listening is off');
+      const after = Number(url.searchParams.get('after') || 0);
+      const give = () => {
+        if (L.listen !== 'on') return reply(res, 409, { error: 'Listening is off' });
+        const chunk = L.audio.find((c) => c.seq > after);
+        if (!chunk) return reply(res, 204);
+        reply(res, 200, chunk.buf, { 'Content-Type': 'application/octet-stream', 'X-Audio-Seq': String(chunk.seq) });
+      };
+      if (L.audio.some((c) => c.seq > after)) return give();
+      const done = () => { clearTimeout(timer); L.audioWaiters.delete(done); give(); };
+      const timer = setTimeout(() => { L.audioWaiters.delete(done); reply(res, 204); }, 20000);
+      L.audioWaiters.add(done);
+      res.on('close', () => { clearTimeout(timer); L.audioWaiters.delete(done); });
     },
 
     // Turn screen viewing on. The phone shows the one-time Allow dialog the first time (and after it restarts).

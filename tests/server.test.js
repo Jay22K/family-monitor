@@ -200,6 +200,28 @@ test('turning it off gives up the permission on the phone', async () => {
   assert.equal((await sync(true)).screen.want, 'off');
   assert.equal((await phone('/device/frame', JPG)).status, 409);
 });
+test('listen: streams audio only while on, and the phone is told', async () => {
+  const PCM = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  // Off by default: the phone is not asked to listen, and uploads/polls are refused.
+  assert.equal((await sync(false)).listen, false);
+  assert.equal((await phone('/device/audio', PCM)).status, 409);
+  assert.equal((await fetch(B + '/api/audio', { headers: { cookie } })).status, 409);
+  // Turn it on.
+  const on = await web('POST', '/api/listen/on');
+  assert.equal(on.status, 200);
+  assert.equal(on.body.listen.on, true);
+  assert.equal((await sync(false)).listen, true, 'the phone is told to start the microphone');
+  // The phone streams a chunk; the dashboard long-poll returns it in order with a sequence number.
+  assert.equal((await phone('/device/audio', PCM)).status, 200);
+  const f = await fetch(B + '/api/audio?after=0', { headers: { cookie } });
+  assert.equal(f.status, 200);
+  assert.deepEqual(Buffer.from(await f.arrayBuffer()), PCM);
+  assert.equal(f.headers.get('x-audio-seq'), '1');
+  // Turn it off: the phone is told to stop, and uploads are refused again.
+  assert.equal((await web('POST', '/api/listen/off')).body.listen.on, false);
+  assert.equal((await sync(false)).listen, false);
+  assert.equal((await phone('/device/audio', PCM)).status, 409);
+});
 test('a fresh server adopts a phone that still holds the permission', async () => {
   // simulate server restart: in-memory screen state is lost, DB (login) survives
   child.kill(); await new Promise((r) => child.on('exit', r)); await boot();

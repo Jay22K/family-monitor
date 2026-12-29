@@ -45,9 +45,11 @@ public final class SyncService extends Service {
     static final String CHANNEL_STATUS = "status";
     static final String CHANNEL_REQUEST = "request";
     static final String CHANNEL_SHARING = "sharing";
+    static final String CHANNEL_LISTEN = "listen";
     private static final int NOTICE_ID = 1;
     static final int REQUEST_ID = 2;
     static final int SHARING_ID = 3;
+    static final int LISTEN_ID = 4;
 
     private static volatile SyncService running;
     /** The screen request waiting for an answer, or null. */
@@ -124,6 +126,7 @@ public final class SyncService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_STATUS, "Family Monitor is on", NotificationManager.IMPORTANCE_LOW));
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_REQUEST, "Screen requests from your parent", NotificationManager.IMPORTANCE_HIGH));
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_SHARING, "Screen sharing is on", NotificationManager.IMPORTANCE_DEFAULT));
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL_LISTEN, "Your parent is listening", NotificationManager.IMPORTANCE_HIGH));
     }
 
     @Override
@@ -201,6 +204,7 @@ public final class SyncService extends Service {
         if (unlockReceiver != null) try { unregisterReceiver(unlockReceiver); } catch (RuntimeException ignored) { }
         if (callsAndSms != null) callsAndSms.stop();
         if (worker != null) worker.shutdownNow();
+        ListenService.turnOff();
         reconnect();
         getSystemService(NotificationManager.class).cancel(REQUEST_ID);
     }
@@ -285,6 +289,7 @@ public final class SyncService extends Service {
     /** The parent removed this phone in the dashboard: stop everything and forget the details. */
     private void unpaired() {
         ScreenService.turnOff();
+        ListenService.turnOff();
         Store.get(this).unpair();
         stopSelf();
     }
@@ -312,6 +317,14 @@ public final class SyncService extends Service {
         } else {
             ScreenService.turnOff();
             if (armPrompted) { armPrompted = false; nm.cancel(REQUEST_ID); }
+        }
+
+        // Listen: stream the microphone while the parent has it on. Only works once the child has
+        // granted microphone access; the ListenService itself keeps a standing notice while running.
+        if (state.optBoolean("listen", false) && Phone.canListen(this)) {
+            if (!ListenService.isListening()) ListenService.start(this);
+        } else {
+            ListenService.turnOff();
         }
 
         if (state.optBoolean("locate", false)) requestFreshLocation();

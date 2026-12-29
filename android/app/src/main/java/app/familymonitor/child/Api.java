@@ -110,6 +110,18 @@ final class Api {
         send("/device/frame?id=" + id, "image/jpeg", jpeg, 15000);
     }
 
+    void audio(byte[] pcm) throws IOException {
+        send("/device/audio", "application/octet-stream", pcm, 15000);
+    }
+
+    void listenStopped() throws IOException {
+        try {
+            json("/device/listen", new JSONObject().put("event", "stopped"), 15000);
+        } catch (JSONException e) {
+            throw new IOException(e);
+        }
+    }
+
     void shot(String shotId, byte[] jpeg) throws IOException {
         send("/device/shot?id=" + shotId, "image/jpeg", jpeg, 60000);
     }
