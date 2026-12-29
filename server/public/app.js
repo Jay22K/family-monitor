@@ -525,7 +525,7 @@ function phoneView(body) {
 
   function draw() {
     const nameInput = h('input', { placeholder: 'Name for this phone (optional), e.g. Aarav', maxLength: 40, value: nameVal, oninput: (e) => { nameVal = e.target.value; } });
-    box.replaceChildren(
+    box.replaceChildren(...[
       // Every phone already paired, with rename and remove.
       devices.length ? h('.card', null, h('h2', null, devices.length > 1 ? `Your phones (${devices.length})` : 'Your phone'),
         h('.devlist', null, devices.map((d) => h('.devrow', null,
@@ -546,7 +546,8 @@ function phoneView(body) {
         shown ? h('div', null, h('.code', null, shown.code.slice(0, 4) + '-' + shown.code.slice(4)), h('p.small.soft', null, `Works once, until ${clock(shown.expires)}. Each phone needs its own code.`)) : null,
         h('button.main', { onclick: getCode }, shown ? 'Get a new code' : 'Get pairing code'),
         h('p.small', null, h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'), h('span.soft', null, ' on this device, to copy it to the phone or install it over USB.'))),
-      h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${retentionDays} days are deleted automatically, for every phone.`)));
+      h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${retentionDays} days are deleted automatically, for every phone.`)),
+    ].filter(Boolean));
     const input = box.querySelector('input'); if (input && document.activeElement !== input && nameVal) { input.focus(); input.setSelectionRange(nameVal.length, nameVal.length); }
   }
   draw();
