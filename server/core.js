@@ -63,12 +63,11 @@ function migrate(db) {
   if (old) { db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run('screenDesired:1', old.value); db.prepare("DELETE FROM meta WHERE key = 'screenDesired'").run(); }
 
   // --- Multi-user migration ---
-  // Migrate `parent` table to `users` table if `parent` still exists.
-  if (tableExists('parent') && !tableExists('users')) {
-    db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
-      salt TEXT, hash TEXT, role TEXT NOT NULL DEFAULT 'user', created_at INTEGER);`);
+  // Migrate `parent` table to `users` table. The `users` table already exists (created by SCHEMA),
+  // so we check whether `parent` still has data to move.
+  if (tableExists('parent')) {
     const p = db.prepare('SELECT * FROM parent').get();
-    if (p) db.prepare('INSERT INTO users (username, salt, hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(p.username, p.salt, p.hash, 'admin', Date.now());
+    if (p) db.prepare('INSERT OR IGNORE INTO users (username, salt, hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(p.username, p.salt, p.hash, 'admin', Date.now());
     db.exec('DROP TABLE parent;');
   }
   // Add user_id to sessions if missing (old sessions had no user tracking).
