@@ -110,6 +110,14 @@ To add another child's phone, repeat these steps on that phone with a **new** pa
   Then, under Screen viewing, turn on **Appear on top**. Limits that cannot be removed on a non-rooted phone: some Samsung One UI versions ignore or reset the grant; live view pauses while the phone is locked and resumes on unlock; and Android still shows its own screen-cast icon while viewing.
 - Some apps appear black in screen sharing because they block capture.
 
+## Prevent accidental removal
+
+In the app, under **Keep the app installed**, you can turn on removal protection. This registers the app as an Android **device administrator**, which blocks a casual uninstall (the same mechanism Google Family Link uses), so the app isn't deleted in an upset moment. It is deliberately gentle and honest:
+
+- It requests **no** policies — it cannot lock, wipe, or change the phone. Being an active admin is all that's needed to block uninstall.
+- It's **reversible**: turn it off with the button in the app, or in Settings > Security > Device admin apps, and then the app uninstalls normally.
+- It does **not** hide the app. The icon and the standing notice stay visible.
+
 ## Listen (hear your child)
 
 The **Listen** tab lets you hear your child live — meant for a child who finds it hard to make a call. One switch: **Start listening** streams the phone's microphone to your dashboard; **Stop listening** ends it. Your child does nothing on their end.

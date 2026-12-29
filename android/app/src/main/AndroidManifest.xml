@@ -66,6 +66,16 @@
 
         <service android:name=".ListenService" android:exported="false" android:foregroundServiceType="microphone" />
 
+        <!-- Optional, user-activated: blocks accidental uninstall. Requests no policies; reversible. -->
+        <receiver android:name=".AdminReceiver" android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:label="@string/admin_label" android:description="@string/admin_desc">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <service android:name=".NotificationReader" android:exported="false" android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>

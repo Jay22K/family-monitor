@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Companion</string>
     <string name="a11y_desc">Lets your parent see the WhatsApp messages shown on your screen. It reads only WhatsApp, and never what you type or your other apps.</string>
+    <string name="admin_label">Companion: stop accidental removal</string>
+    <string name="admin_desc">While this is on, the app can\'t be uninstalled by accident. You can turn it off any time — in the app or in Settings — and then remove the app normally.</string>
 </resources>

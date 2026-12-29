@@ -2,6 +2,7 @@ package app.familymonitor.child;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.net.Uri;
@@ -175,6 +176,34 @@ public final class MainActivity extends Activity {
         step(Phone.canListen(this), "Microphone (so your parent can listen when you can't call)",
                 askFor(info, Manifest.permission.RECORD_AUDIO));
         box.addView(Ui.text(this, "When your parent turns on Listen, your phone shows a notice the whole time and you can tap Stop. Nothing is recorded or saved.", 14, false));
+
+        // Optional, user-activated: stop the app being uninstalled by accident. Reversible here or in Settings.
+        final DevicePolicyManager dpm = getSystemService(DevicePolicyManager.class);
+        final ComponentName admin = AdminReceiver.who(this);
+        boolean protect = dpm.isAdminActive(admin);
+        box.addView(Ui.text(this, "Keep the app installed", 18, true));
+        if (protect) {
+            box.addView(Ui.text(this, "\u2713  On. The app can\u2019t be uninstalled by accident. To remove it, turn this off first.", 16, false));
+            box.addView(Ui.button(this, "Turn off removal protection", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dpm.removeActiveAdmin(admin);
+                    box.removeAllViews();
+                    drawStatus();
+                }
+            }));
+        } else {
+            box.addView(Ui.text(this, "Stops the app being uninstalled in an upset moment. You can switch it back off here, or in Settings, at any time \u2014 then uninstall normally.", 14, false));
+            box.addView(Ui.button(this, "Turn on removal protection", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    open(new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                            .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                                    "Keeps Companion from being uninstalled by accident. You can turn this off any time, then remove the app normally."));
+                }
+            }));
+        }
 
         // Optional: silent screen viewing (no tap each time). Needs the one-time ADB grant.
         boolean silent = Phone.canSilentCapture(this);

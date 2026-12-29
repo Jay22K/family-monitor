@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Being an active device admin is enough to block a casual uninstall. We request no policies
+     (no lock, no wipe, no password rules): this exists only to prevent accidental removal, and
+     the user can deactivate it at any time, after which the app uninstalls normally. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android" android:visible="true">
+    <uses-policies>
+    </uses-policies>
+</device-admin>
