@@ -4,7 +4,7 @@ A parental-monitoring tool for a young child's Android phone, with a private web
 
 **It is meant to be used openly.** The app on the phone shows a normal icon, keeps a standing notice that it is running, and has a screen that says exactly what the parent can see. The notice reposts itself if it is swiped away, so monitoring is never silent. Use this on a phone you own and provide to your own child, with the child aware it is there. It is not built to spy on another adult, and it deliberately does not include hidden, disguised, or remote-control ("RAT") features.
 
-- App name on the phone: **Companion** (neutral name and icon), app version **1.7**, `applicationId app.familymonitor.child`.
+- App name on the phone: **Companion** (neutral name and icon), app version **2.0**, `applicationId app.familymonitor.child`.
 - Target device: Samsung Galaxy S24 / S25, Android 14 (minSdk/targetSdk 34). Works on other Android 14+ phones too.
 
 ---
@@ -18,6 +18,8 @@ There are two parts: the **Android app** on the child's phone, and the **server 
 **Phone → server.** The app runs a persistent foreground service (`SyncService`) that **long-polls** `POST /device/poll` to receive commands from the parent (for example "start screen viewing", "start listening" or "send a location now"), and **batches uploads** to `POST /device/events` (notifications, app-usage sessions, SMS, calls, locations). Screen frames go to `POST /device/screen` / `POST /device/frame`, screenshots to `POST /device/shot`, and microphone chunks to `POST /device/audio` (a separate `ListenService` with a `microphone` foreground type and its own visible notice). Pairing is `POST /device/pair`.
 
 **Server → dashboard.** The dashboard subscribes to **Server-Sent Events** at `GET /api/events` and updates live when new data arrives (notifications, usage, sms, calls, location, screenshot, pairing). Dashboard data endpoints: `/api/notifications`, `/api/activity`, `/api/sms`, `/api/calls`, `/api/chats`, `/api/chat`, `/api/apps`, `/api/locations`, plus `/api/locate` and the `/api/screen/*` controls.
+
+**Install guide.** The server hosts a mobile-friendly install guide at `/app` with a polished UI: gradient hero, step cards with coloured numbers, navigation path chips, and Android intent deep-link buttons that open the right Settings screen on tap (Security Settings, Play Store listing, App Info). External CSS at `/install.css` for CSP compliance (`default-src 'self'`). Dark mode supported.
 
 **Screen state machine.** The server tracks three things: `desired` (does the parent want screen viewing available, on/off), `phoneReady` (does the phone currently hold Android's screen-capture permission), and `phoneSilent` (can the phone capture with no tap, because the one-time ADB grant is in place). The desired state is saved in a `meta` table so it survives a server restart, and the phone and server reconcile on reconnect.
 
@@ -73,7 +75,7 @@ Run `start-windows.bat` or `./start-mac-linux.sh`. This works on your home Wi-Fi
 
 ## 4. Install the app on the phone
 
-**Easiest (no cable):** on the phone, open your dashboard address followed by `/app`, download **FamilyMonitor.apk**, tap it, allow installs from that browser, and tap Install. Turn off Samsung Auto Blocker first (Settings > Security and privacy > Auto Blocker).
+**Easiest (no cable):** on the phone, open your dashboard address followed by `/app` — a step-by-step install guide with **tap-to-open buttons** that jump directly to the right Android Settings screen (Security Settings, Play Store, App Info) using Android intents. Download the APK, follow the numbered steps, and you're done. Turn off Samsung Auto Blocker first (Settings > Security and privacy > Auto Blocker).
 
 **If the phone blocks it, or you want the cleaner path:** install over ADB. If your USB port is damaged, use **wireless ADB** instead of a cable:
 
@@ -151,6 +153,7 @@ Limits to know:
 The **Location** tab shows the phone on a map, with recent places and a "Locate now" button. In the app, under Setup, grant **Location (find the phone)**, and set it to **Allow all the time** (App info > Permissions > Location) so it works when the screen is off.
 
 - "Locate now" needs the phone online with GPS/location on. Indoors, a fix can be off by some distance or unavailable.
+- The map shows a **compass heading cone** on the phone's marker, so you can see which direction the phone is facing.
 - The map uses Esri's free street tiles (no API key), so the dashboard needs internet to draw it. To change provider, edit the one `L.tileLayer` line in `server/public/app.js` and the `img-src` in `server/core.js`.
 
 ## Data and security
