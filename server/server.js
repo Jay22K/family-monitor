@@ -59,8 +59,11 @@ const PAGES = {
   '/leaflet/leaflet.css': ['leaflet/leaflet.css', 'text/css; charset=utf-8'],
 };
 const server = http.createServer((req, res) => {
-  // A short address that is easy to type on the phone.
-  if (req.method === 'GET' && req.url.split('?')[0] === '/app') return res.writeHead(302, { Location: '/FamilyMonitor.apk' }).end();
+  // A short address that is easy to type on the phone — shows install guide with download link.
+  if (req.method === 'GET' && req.url.split('?')[0] === '/app') {
+    res.writeHead(200, { ...HEADERS_FOR_PAGES, 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(fs.readFileSync(path.join(__dirname, 'public', 'install.html')));
+  }
   const page = req.method === 'GET' && Object.hasOwn(PAGES, req.url.split('?')[0]) && PAGES[req.url.split('?')[0]];
   if (!page) return app.listener(req, res);
   res.writeHead(200, { ...HEADERS_FOR_PAGES, 'Content-Type': page[1] });
