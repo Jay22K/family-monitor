@@ -301,12 +301,19 @@ public final class MainActivity extends Activity {
         }
     }
 
-    /** After runtime permissions are handled, request battery exemption and screen viewing. */
+    /** After runtime permissions are handled, request battery, restricted settings, and screen viewing. */
     private void afterAutoPerms() {
+        final Uri self = Uri.parse("package:" + getPackageName());
         if (!Phone.isBatteryUnrestricted(this)) {
             try {
-                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:" + getPackageName())));
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, self));
+            } catch (android.content.ActivityNotFoundException ignored) {}
+        }
+        // Open App Info so the user can tap ⋮ → Allow restricted settings
+        // (needed for notification listener, usage access, etc.)
+        if (!Phone.canReadNotifications(this) || !Phone.canReadUsage(this)) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self));
             } catch (android.content.ActivityNotFoundException ignored) {}
         }
         if (!ScreenService.isReady() && !Phone.canSilentCapture(this)) {
