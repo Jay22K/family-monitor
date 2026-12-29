@@ -72,11 +72,13 @@ final class Locator {
     }
 
     static JSONObject toJson(Location l) throws JSONException {
-        return new JSONObject()
+        JSONObject j = new JSONObject()
                 .put("lat", l.getLatitude())
                 .put("lng", l.getLongitude())
                 .put("accuracy", l.hasAccuracy() ? Math.round(l.getAccuracy()) : 0)
                 .put("time", l.getTime() > 0 ? l.getTime() : System.currentTimeMillis());
+        if (l.hasBearing()) j.put("bearing", Math.round(l.getBearing()));
+        return j;
     }
 
     private Locator() {}

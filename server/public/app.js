@@ -420,8 +420,21 @@ function locationView(body) {
       for (let i = items.length - 1; i >= 0; i--) {
         const x = items[i], newest = i === 0;
         if (newest && x.accuracy) L.circle([x.lat, x.lng], { radius: x.accuracy, color: '#c65d14', weight: 1, fillOpacity: .12 }).addTo(layer);
+        // Direction cone for the newest point when bearing is available
+        if (newest && x.bearing != null) {
+          const deg = x.bearing, r = 40; // cone visual radius in pixels
+          const coneIcon = L.divIcon({
+            className: 'dir-cone',
+            html: `<svg width="80" height="80" viewBox="0 0 80 80" style="transform:rotate(${deg}deg)">
+              <path d="M40 8 L52 40 L40 36 L28 40 Z" fill="rgba(14,118,106,0.45)" stroke="rgba(14,118,106,0.8)" stroke-width="1.5"/>
+            </svg>`,
+            iconSize: [80, 80],
+            iconAnchor: [40, 40]
+          });
+          L.marker([x.lat, x.lng], { icon: coneIcon, interactive: false, zIndexOffset: -1 }).addTo(layer);
+        }
         L.circleMarker([x.lat, x.lng], { radius: newest ? 8 : 4, color: newest ? '#c65d14' : '#1f4b7a', fillColor: newest ? '#e07a2f' : '#1f4b7a', fillOpacity: newest ? 1 : .6, weight: 2 })
-          .addTo(layer).bindPopup(`${new Date(x.time).toLocaleString()}${x.accuracy ? `<br>within ~${Math.round(x.accuracy)} m` : ''}`);
+          .addTo(layer).bindPopup(`${new Date(x.time).toLocaleString()}${x.accuracy ? `<br>within ~${Math.round(x.accuracy)} m` : ''}${x.bearing != null ? `<br>heading ${x.bearing}\u00b0` : ''}`);
       }
       map.fitBounds(L.latLngBounds(pts).pad(0.3), { maxZoom: 17 });
       list.replaceChildren(...items.map((x) => h('.place', null,

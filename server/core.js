@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, device_id INTEGER, pkg TE
 CREATE TABLE IF NOT EXISTS sms (id TEXT PRIMARY KEY, device_id INTEGER, number TEXT, name TEXT, text TEXT, sent INTEGER, time INTEGER);
 CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, device_id INTEGER, number TEXT, name TEXT, kind TEXT, seconds INTEGER, time INTEGER);
 CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, device_id INTEGER, taken_at INTEGER);
-CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, device_id INTEGER, lat REAL, lng REAL, accuracy REAL, time INTEGER);
+CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, device_id INTEGER, lat REAL, lng REAL, accuracy REAL, bearing INTEGER, time INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
 // The device_id indexes are created in migrate(), after the columns are guaranteed to exist
@@ -46,6 +46,8 @@ function migrate(db) {
   }
   // The phone-number label was added later; give older device tables the column.
   if (tableExists('device') && !has('device', 'number')) db.exec('ALTER TABLE device ADD COLUMN number TEXT;');
+  // Bearing (compass heading) was added to locations later.
+  if (tableExists('locations') && !has('locations', 'bearing')) db.exec('ALTER TABLE locations ADD COLUMN bearing INTEGER;');
   // Every record table gains device_id; existing rows belong to the first phone.
   for (const t of ['notifications', 'usage', 'sms', 'calls', 'screenshots', 'locations']) {
     if (tableExists(t) && !has(t, 'device_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN device_id INTEGER; UPDATE ${t} SET device_id = 1;`);
@@ -402,7 +404,8 @@ function createApp({ db, shots, env, lanAddresses }) {
         for (const l of locs) {
           const lat = Number(l.lat), lng = Number(l.lng);
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
-          q('INSERT OR IGNORE INTO locations (id, device_id, lat, lng, accuracy, time) VALUES (?, ?, ?, ?, ?, ?)').run(did(d.id, str(l.id, 64) || (time(l.time) + ':' + lat.toFixed(5))), d.id, lat, lng, Math.max(0, Number(l.accuracy) || 0), time(l.time));
+          const bearing = Number.isFinite(Number(l.bearing)) ? Math.round(Number(l.bearing)) % 360 : null;
+          q('INSERT OR IGNORE INTO locations (id, device_id, lat, lng, accuracy, bearing, time) VALUES (?, ?, ?, ?, ?, ?, ?)').run(did(d.id, str(l.id, 64) || (time(l.time) + ':' + lat.toFixed(5))), d.id, lat, lng, Math.max(0, Number(l.accuracy) || 0), bearing, time(l.time));
         }
         for (const u of us) {
           const start = time(u.start), end = time(u.end), pkg = str(u.pkg, 200);
@@ -651,7 +654,7 @@ function createApp({ db, shots, env, lanAddresses }) {
 
     async 'GET /api/locations'(req, res, url) {
       const d = pick(url), [from, to] = range(url);
-      reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, time FROM locations WHERE device_id = ? AND time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(d.id, from, to) });
+      reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, bearing, time FROM locations WHERE device_id = ? AND time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(d.id, from, to) });
     },
     async 'POST /api/locate'(req, res, url) {
       const d = pick(url), L = live(d.id);
