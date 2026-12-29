@@ -1,0 +1,121 @@
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f4f7f5;--surface:#fff;--text:#1a2b25;--soft:#6b7f74;--faint:#9aab9f;
+  --brand:#0e766a;--brand2:#0a5c53;--accent:#14a08f;--line:#dce5e0;
+  --warn-bg:#fef9ee;--warn-border:#e8d9b4;--warn-text:#6b5a2e;--warn-bold:#5a4518;
+  --radius:16px;--shadow:0 2px 12px rgba(14,118,106,.08)
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --bg:#0c1210;--surface:#161f1b;--text:#dce5e0;--soft:#8fa498;--faint:#5a6e64;
+    --brand:#14a08f;--brand2:#0e766a;--accent:#2cc4b0;--line:#243830;
+    --warn-bg:#1e1a0e;--warn-border:#3a3018;--warn-text:#c8b87a;--warn-bold:#dac87a;
+    --shadow:0 2px 12px rgba(0,0,0,.3)
+  }
+}
+body{
+  font:16px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+  color:var(--text);background:var(--bg);min-height:100vh
+}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* ── Hero ── */
+.hero{
+  background:linear-gradient(135deg,var(--brand) 0%,var(--brand2) 100%);
+  color:#fff;padding:48px 24px 40px;text-align:center
+}
+.hero-icon{
+  width:72px;height:72px;background:rgba(255,255,255,.18);
+  border-radius:20px;display:inline-flex;align-items:center;justify-content:center;
+  margin-bottom:16px;backdrop-filter:blur(8px)
+}
+.hero-icon svg{width:36px;height:36px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.hero h1{font-size:1.6rem;font-weight:700;margin-bottom:6px;letter-spacing:-.01em}
+.hero p{opacity:.85;font-size:.95rem;max-width:340px;margin:0 auto}
+
+/* ── Content ── */
+.content{max-width:520px;margin:0 auto;padding:0 16px 40px}
+
+/* ── Download button ── */
+.download{
+  display:flex;align-items:center;justify-content:center;gap:10px;
+  background:var(--brand);color:#fff;font-weight:650;font-size:1.05rem;
+  padding:16px 24px;border-radius:var(--radius);margin:-24px 8px 0;
+  text-decoration:none;position:relative;z-index:1;
+  box-shadow:0 4px 20px rgba(14,118,106,.3);
+  transition:transform .15s,box-shadow .15s
+}
+.download:hover{transform:translateY(-1px);box-shadow:0 6px 24px rgba(14,118,106,.4);text-decoration:none}
+.download:active{transform:translateY(0)}
+.download svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.download-note{text-align:center;color:var(--faint);font-size:.8rem;margin:10px 0 28px}
+
+/* ── Steps ── */
+.steps-title{
+  font-size:.75rem;font-weight:650;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--faint);margin:28px 0 16px;padding:0 4px
+}
+.step{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:18px 20px;margin-bottom:12px;display:flex;gap:16px;align-items:flex-start;
+  box-shadow:var(--shadow);transition:border-color .2s
+}
+.step:hover{border-color:var(--brand)}
+.step-num{
+  width:34px;height:34px;border-radius:50%;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  font-weight:700;font-size:.85rem;margin-top:1px
+}
+.step:nth-child(1) .step-num{background:#e8f5f3;color:var(--brand)}
+.step:nth-child(2) .step-num{background:#eef0fe;color:#4f5bd5}
+.step:nth-child(3) .step-num{background:#fef3e8;color:#c67b1a}
+.step:nth-child(4) .step-num{background:#f0e8fe;color:#7c4fd5}
+.step:nth-child(5) .step-num{background:#fee8ea;color:#d54f5b}
+@media(prefers-color-scheme:dark){
+  .step:nth-child(1) .step-num{background:#0e2a26;color:#2cc4b0}
+  .step:nth-child(2) .step-num{background:#1a1a30;color:#8b8ff0}
+  .step:nth-child(3) .step-num{background:#2a1e0e;color:#e8a040}
+  .step:nth-child(4) .step-num{background:#221a30;color:#a07ce0}
+  .step:nth-child(5) .step-num{background:#2a1518;color:#f07080}
+}
+.step-body{flex:1;min-width:0}
+.step-label{font-weight:650;font-size:.95rem;margin-bottom:2px}
+.step-desc{font-size:.88rem;color:var(--soft);line-height:1.55}
+.step-desc b{color:var(--text);font-weight:600}
+.step-path{
+  display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;
+  font-size:.82rem;font-weight:500;background:var(--bg);
+  border:1px solid var(--line);border-radius:8px;padding:5px 10px;
+  margin-top:8px;color:var(--text);font-family:'SF Mono',Menlo,monospace
+}
+.step-path .arr{color:var(--faint);font-size:.7rem}
+
+/* ── Tip box ── */
+.tip{
+  background:var(--warn-bg);border:1px solid var(--warn-border);border-radius:var(--radius);
+  padding:16px 18px;margin:24px 0 0;display:flex;gap:12px;align-items:flex-start
+}
+.tip-icon{
+  width:28px;height:28px;border-radius:50%;flex-shrink:0;
+  background:var(--warn-border);display:flex;align-items:center;justify-content:center;
+  font-size:.85rem;margin-top:1px
+}
+.tip p{font-size:.85rem;color:var(--warn-text);line-height:1.55}
+.tip b{color:var(--warn-bold)}
+
+/* ── Footer ── */
+.foot{
+  text-align:center;padding:24px 16px 0;border-top:1px solid var(--line);margin-top:28px
+}
+.foot p{font-size:.82rem;color:var(--faint);margin-bottom:6px}
+.foot a{font-weight:600}
+
+/* ── Samsung note ── */
+.samsung-note{
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:14px 18px;margin-top:12px;font-size:.85rem;color:var(--soft);
+  box-shadow:var(--shadow)
+}
+.samsung-note summary{font-weight:600;color:var(--text);cursor:pointer;font-size:.9rem}
+.samsung-note p{margin-top:8px;line-height:1.55}

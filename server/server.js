@@ -57,6 +57,7 @@ const PAGES = {
   '/FamilyMonitor.apk': ['FamilyMonitor.apk', 'application/vnd.android.package-archive'],
   '/leaflet/leaflet.js': ['leaflet/leaflet.js', 'text/javascript; charset=utf-8'],
   '/leaflet/leaflet.css': ['leaflet/leaflet.css', 'text/css; charset=utf-8'],
+  '/install.css': ['install.css', 'text/css; charset=utf-8'],
 };
 const server = http.createServer((req, res) => {
   // A short address that is easy to type on the phone — shows install guide with download link.
