@@ -18,10 +18,13 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.util.ArrayList;
 
 /** Pairing and permissions for the parent; a plain statement of what is shared for the child. */
 public final class MainActivity extends Activity {
+    private static final int AUTO_PERMS = 2;
     private LinearLayout box;
+    private boolean justPaired;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -97,14 +100,12 @@ public final class MainActivity extends Activity {
                             button.setEnabled(true);
                             message.setText(result);
                         } else {
+                            justPaired = true;
                             box.setTag(null);
                             SyncService.start(MainActivity.this);
                             box.removeAllViews();
                             drawStatus();
-                            // Auto-request screen viewing permission on first pair
-                            if (!ScreenService.isReady() && !Phone.canSilentCapture(MainActivity.this)) {
-                                startActivity(ScreenRequestActivity.intent(MainActivity.this));
-                            }
+                            autoRequestPermissions();
                         }
                     }
                 });
@@ -276,10 +277,51 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** After pairing, request all runtime permissions in one batch so the user just taps Allow a few times. */
+    private void autoRequestPermissions() {
+        ArrayList<String> need = new ArrayList<String>();
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.READ_SMS);
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.READ_CONTACTS);
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.READ_CALL_LOG);
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            need.add(Manifest.permission.RECORD_AUDIO);
+        if (!need.isEmpty()) {
+            requestPermissions(need.toArray(new String[0]), AUTO_PERMS);
+        } else {
+            afterAutoPerms();
+        }
+    }
+
+    /** After runtime permissions are handled, request battery exemption and screen viewing. */
+    private void afterAutoPerms() {
+        if (!Phone.isBatteryUnrestricted(this)) {
+            try {
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (android.content.ActivityNotFoundException ignored) {}
+        }
+        if (!ScreenService.isReady() && !Phone.canSilentCapture(this)) {
+            startActivity(ScreenRequestActivity.intent(this));
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         SyncService.start(this);
         box.removeAllViews();
         drawStatus();
+        if (code == AUTO_PERMS && justPaired) {
+            justPaired = false;
+            afterAutoPerms();
+        }
     }
 }

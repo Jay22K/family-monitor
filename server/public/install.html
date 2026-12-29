@@ -45,20 +45,8 @@
 <div class="step">
   <div class="step-num">2</div>
   <div class="step-body">
-    <div class="step-label">Install APKMirror Installer</div>
-    <p class="step-desc">Open the <b>Play Store</b> on the child's phone and install <b>APKMirror Installer</b> (free). This app can install APKs that Samsung's default installer blocks.</p>
-    <a class="intent-btn" href="market://details?id=com.apkmirror.helper.prod">
-      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-      Open in Play Store
-    </a>
-  </div>
-</div>
-
-<div class="step">
-  <div class="step-num">3</div>
-  <div class="step-body">
     <div class="step-label">Download the APK</div>
-    <p class="step-desc">On the child's phone, tap the <b>Download</b> button above. The file will save to the phone's Downloads folder.</p>
+    <p class="step-desc">On the child's phone, tap the <b>Download</b> button above. Chrome will save the file.</p>
     <a class="intent-btn scroll-top" href="#top">
       <svg viewBox="0 0 24 24"><path d="M12 19V5m0 0l-5 5m5-5l5 5"/></svg>
       Scroll to Download
@@ -67,20 +55,20 @@
 </div>
 
 <div class="step">
-  <div class="step-num">4</div>
+  <div class="step-num">3</div>
   <div class="step-body">
     <div class="step-label">Install the app</div>
-    <p class="step-desc">Tap the downloaded file to install. If Samsung blocks the install, use APKMirror Installer instead:</p>
-    <div class="step-path">APKMirror Installer <span class="arr">&#x203A;</span> Install APKs <span class="arr">&#x203A;</span> Downloads <span class="arr">&#x203A;</span> FamilyMonitor.apk <span class="arr">&#x203A;</span> <b>Install</b></div>
-    <a class="intent-btn" href="intent:#Intent;package=com.apkmirror.helper.prod;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;end">
+    <p class="step-desc">Tap the downloaded file to install. If Chrome says <b>"Install unknown apps"</b> is not allowed, tap <b>Settings</b> and turn it on for Chrome, then go back and tap Install again.</p>
+    <div class="step-path">Chrome <span class="arr">&#x203A;</span> Settings <span class="arr">&#x203A;</span> Install unknown apps <span class="arr">&#x203A;</span> <b>ON</b></div>
+    <a class="intent-btn" href="intent:#Intent;action=android.settings.MANAGE_UNKNOWN_APP_SOURCES;data=package:com.android.chrome;end">
       <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-      Open APKMirror Installer
+      Allow Chrome to install apps
     </a>
   </div>
 </div>
 
 <div class="step">
-  <div class="step-num">5</div>
+  <div class="step-num">4</div>
   <div class="step-body">
     <div class="step-label">Allow restricted settings</div>
     <p class="step-desc">If any permission is greyed out in the app, enable restricted settings for Companion:</p>
@@ -92,23 +80,10 @@
   </div>
 </div>
 
-<div class="step">
-  <div class="step-num">6</div>
-  <div class="step-body">
-    <div class="step-label">Uninstall APKMirror Installer</div>
-    <p class="step-desc">APKMirror Installer is no longer needed. Open <b>Settings</b> and uninstall it to keep the phone clean.</p>
-    <div class="step-path">Settings <span class="arr">&#x203A;</span> Apps <span class="arr">&#x203A;</span> APKMirror Installer <span class="arr">&#x203A;</span> <b>Uninstall</b></div>
-    <a class="intent-btn" href="intent:#Intent;action=android.settings.APPLICATION_DETAILS_SETTINGS;data=package:com.apkmirror.helper.prod;end">
-      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-      Open APKMirror Installer App Info
-    </a>
-  </div>
-</div>
-
 <!-- Tip -->
 <div class="tip">
   <div class="tip-icon">&#x1F4A1;</div>
-  <p><b>Can't find "Allow restricted settings"?</b> On some Samsung phones it's in a different place. Try: Settings &#x2192; Apps &#x2192; &#x22EE; &#x2192; Special access &#x2192; All files access, and look for Companion there.</p>
+  <p><b>After pairing, the app will automatically ask for permissions.</b> Just tap <b>Allow</b> on each popup. The remaining settings (Notification access, Usage access, WhatsApp) need to be turned on manually in the app.</p>
 </div>
 
 <!-- Samsung collapsible -->
@@ -117,9 +92,14 @@
   <p>If Google Play Protect shows a warning when installing, tap <b>More details</b> &#x2192; <b>Install anyway</b>. This is normal for apps installed outside the Play Store. The app does not contain malware.</p>
 </details>
 
+<details class="samsung-note">
+  <summary>Can't find "Allow restricted settings"?</summary>
+  <p>On some Samsung phones it's in a different place. Try: Settings &#x2192; Apps &#x2192; &#x22EE; &#x2192; Special access &#x2192; All files access, and look for Companion there.</p>
+</details>
+
 <!-- Footer -->
 <div class="foot">
-  <p>After installing, open the app and follow the pairing steps to connect to your dashboard.</p>
+  <p>After installing, open the app &mdash; the server address is pre-filled. Enter the pairing code from your dashboard and tap Connect. Permissions will be requested automatically.</p>
   <p><a href="/">Go to dashboard</a></p>
 </div>
 
