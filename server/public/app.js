@@ -62,6 +62,8 @@ let signedIn = false, events = null, status = null, view = 'notifications', refr
 let day = midnight(Date.now()), allDays = false;
 // Multiple phones can be paired. `devices` is the full list; `deviceId` is the one being viewed.
 let devices = [], deviceId = null, retentionDays = 90;
+// Multi-user: the signed-in user's info (username, role).
+let currentUser = null;
 const withDev = (url) => (deviceId ? url + (url.includes('?') ? '&' : '?') + 'device=' + deviceId : url);
 
 // ---------- sign in ----------
@@ -70,7 +72,7 @@ async function start() {
   leave(); leave = () => {};
   try {
     const me = await api('GET', '/api/me');
-    if (me.signedIn) { signedIn = true; return openDashboard(); }
+    if (me.signedIn) { signedIn = true; currentUser = { id: me.id, username: me.username, role: me.role }; return openDashboard(); }
     gate(me.needsSetup);
   } catch (e) {
     root.replaceChildren(h('.gate', null, h('p', null, e.message), h('button', { onclick: start }, 'Try again')));
@@ -92,28 +94,33 @@ function gate(setup) {
     setup && field('Setup code', { name: 'code', autocomplete: 'off', placeholder: 'Printed when you set up the server' }),
     field('User name', { name: 'username', autocomplete: 'username' }),
     field('Password', { name: 'password', type: 'password', autocomplete: setup ? 'new-password' : 'current-password', minLength: setup ? 10 : 0 }),
-    error, h('button.main', { type: 'submit' }, setup ? 'Create parent login' : 'Sign in'));
+    error, h('button.main', { type: 'submit' }, setup ? 'Create admin account' : 'Sign in'));
   root.replaceChildren(h('main.gate', null, h('.card', null,
     h('img', { src: '/icon.svg', alt: '' }),
-    h('h1', null, setup ? 'Create the parent login' : 'Family Monitor'),
-    setup && h('p.soft.small', null, 'Use at least 10 characters. Only one parent login exists.'), form),
+    h('h1', null, setup ? 'Create the admin account' : 'Family Monitor'),
+    setup && h('p.soft.small', null, 'Use at least 10 characters. This is the admin account. You can add more users later.'), form),
     h('p.small.download', null, 'On your child’s phone? ', h('a', { href: '/app' }, 'Install the Android app'))));
 }
 
 // ---------- shell ----------
-const VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', listen: 'Listen', location: 'Location', phone: 'Phone setup' };
+const BASE_VIEWS = { notifications: 'Notifications', chats: 'Chats', sms: 'SMS', calls: 'Calls', messaging: 'Messaging', apps: 'All apps', screen: 'Screen', listen: 'Listen', location: 'Location', phone: 'Phone setup' };
+function getViews() { return currentUser && currentUser.role === 'admin' ? { ...BASE_VIEWS, users: 'Users' } : BASE_VIEWS; }
 function openDashboard() {
+  const VIEWS = getViews();
   const head = h('.who'), warn = h('div'), body = h('main');
   const nav = h('nav', { 'aria-label': 'Sections' }, Object.entries(VIEWS).map(([id, name]) => h('button', { onclick: () => go(id), 'data-id': id }, name)));
   const go = (id) => {
     leave(); leave = () => {}; view = id; refresh = () => {}; onStatus = () => {};
     for (const b of nav.children) b.toggleAttribute('aria-current', false), b.dataset.id === id && b.setAttribute('aria-current', 'page');
     body.replaceChildren();
-    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, listen: listenView, location: locationView, phone: phoneView })[id](body);
+    ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, listen: listenView, location: locationView, phone: phoneView, users: usersView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
     h('header.hero', null, head,
-      h('button.link.signout', { onclick: act(async () => { await api('POST', '/api/logout'); signedIn = false; start(); }) }, 'Sign out')),
+      h('.userinfo', null,
+        currentUser ? h('span.username', null, currentUser.username) : null,
+        currentUser && currentUser.role === 'admin' ? h('span.badge.admin', null, 'Admin') : null,
+        h('button.link.signout', { onclick: act(async () => { await api('POST', '/api/logout'); signedIn = false; currentUser = null; start(); }) }, 'Sign out'))),
     nav, warn, body));
 
   const dev = () => devices.find((d) => d.id === deviceId) || null;
@@ -690,6 +697,81 @@ function phoneView(body) {
     if (devices.length !== count) { count = devices.length; shown = null; editing = 0; draw(); }
     else if (!editing) draw();
   };
+}
+
+// ---------- users management (admin only) ----------
+function usersView(body) {
+  const box = h('.stack');
+  body.append(box);
+  let userList = [], adding = false, newUser = '', newPw = '', newRole = 'user', resetting = 0, resetPw = '';
+
+  const loadUsers = act(async () => {
+    const data = await api('GET', '/api/users');
+    userList = data.users || [];
+    draw();
+  });
+
+  const addUser = act(async () => {
+    await api('POST', '/api/users', { username: newUser, password: newPw, role: newRole });
+    newUser = ''; newPw = ''; newRole = 'user'; adding = false;
+    toast('User created');
+    await loadUsers();
+  });
+
+  const deleteUser = (u) => act(async () => {
+    if (!confirm('Delete user "' + u.username + '" and all their devices and data? This cannot be undone.')) return;
+    await api('DELETE', '/api/users?id=' + u.id);
+    toast('User deleted');
+    await loadUsers();
+  });
+
+  const resetPassword = act(async () => {
+    await api('POST', '/api/users/password', { id: resetting, password: resetPw });
+    resetting = 0; resetPw = '';
+    toast('Password changed');
+    draw();
+  });
+
+  function draw() {
+    box.replaceChildren(
+      h('.card', null, h('h2', null, 'Users (' + userList.length + ')'),
+        h('.devlist', null, userList.map((u) =>
+          resetting === u.id
+            ? h('.devrow.editing', null,
+                h('.grow.editfields', null,
+                  h('b', null, u.username + (u.role === 'admin' ? ' (admin)' : '')),
+                  h('input', { type: 'password', placeholder: 'New password (8+ characters)', value: resetPw, oninput: (e) => { resetPw = e.target.value; } })),
+                h('.row', null,
+                  h('button.main', { onclick: resetPassword }, 'Set password'),
+                  h('button.link', { onclick: () => { resetting = 0; draw(); } }, 'Cancel')))
+            : h('.devrow', null,
+                h('.avatar.sm', { 'data-hue': String(u.id % 6) }, (u.username[0] || '?').toUpperCase()),
+                h('.grow', null,
+                  h('b', null, u.username),
+                  h('.small.soft', null, u.role === 'admin' ? 'Admin' : 'User'),
+                  h('.small.faint', null, u.deviceCount + ' phone' + (u.deviceCount !== 1 ? 's' : ''))),
+                h('.row', null,
+                  h('button.link', { onclick: () => { resetting = u.id; resetPw = ''; draw(); } }, 'Password'),
+                  u.id !== (currentUser && currentUser.id) ? h('button.link.danger', { onclick: deleteUser(u) }, 'Delete') : null))
+        ))),
+      adding
+        ? h('.card', null, h('h2', null, 'New user'),
+            h('.fields2', null,
+              h('label.field', null, 'User name', h('input', { value: newUser, maxLength: 60, placeholder: 'e.g. teacher, nanny', oninput: (e) => { newUser = e.target.value; } })),
+              h('label.field', null, 'Password (8+)', h('input', { type: 'password', value: newPw, placeholder: 'At least 8 characters', oninput: (e) => { newPw = e.target.value; } }))),
+            h('label.field', null, 'Role',
+              h('select', { onchange: (e) => { newRole = e.target.value; } },
+                h('option', { value: 'user', selected: newRole === 'user' }, 'User (sees only their own phones)'),
+                h('option', { value: 'admin', selected: newRole === 'admin' }, 'Admin (can manage all users)'))),
+            h('.row', null,
+              h('button.main', { onclick: addUser }, 'Create user'),
+              h('button.link', { onclick: () => { adding = false; draw(); } }, 'Cancel')))
+        : h('.card', null,
+            h('button.main', { onclick: () => { adding = true; draw(); } }, 'Add a user'),
+            h('p.small.soft', null, 'Each user has their own login and sees only the phones paired to them.'))
+    );
+  }
+  loadUsers();
 }
 
 start();

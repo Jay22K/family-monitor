@@ -10,9 +10,10 @@ const net = require('node:net');
 // Each paired phone is a row in `device`. Every record carries the device_id it came from,
 // and phone-supplied ids are stored prefixed with the device id, so ids never collide across phones.
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT, salt TEXT, hash TEXT);
-CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER);
-CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, number TEXT, token_hash TEXT, model TEXT,
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+  salt TEXT, hash TEXT, role TEXT NOT NULL DEFAULT 'user', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER, expires INTEGER);
+CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, number TEXT, token_hash TEXT, model TEXT,
   paired_at INTEGER, last_seen INTEGER, status TEXT);
 CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id INTEGER, pkg TEXT, app TEXT, title TEXT, text TEXT,
   messaging INTEGER, posted_at INTEGER);
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 // The device_id indexes are created in migrate(), after the columns are guaranteed to exist
 // (an old database's record tables predate device_id, so an index in SCHEMA would fail on them).
 
-// Bring an older single-phone database up to the multi-phone shape, in place, keeping all history.
+// Bring an older database up to the current shape, in place, keeping all history.
 function migrate(db) {
   const has = (table, colName) => {
     try { return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === colName); }
@@ -60,6 +61,30 @@ function migrate(db) {
   // The old single "screen on?" flag becomes per-phone, under the first phone.
   const old = db.prepare("SELECT value FROM meta WHERE key = 'screenDesired'").get();
   if (old) { db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run('screenDesired:1', old.value); db.prepare("DELETE FROM meta WHERE key = 'screenDesired'").run(); }
+
+  // --- Multi-user migration ---
+  // Migrate `parent` table to `users` table if `parent` still exists.
+  if (tableExists('parent') && !tableExists('users')) {
+    db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL COLLATE NOCASE,
+      salt TEXT, hash TEXT, role TEXT NOT NULL DEFAULT 'user', created_at INTEGER);`);
+    const p = db.prepare('SELECT * FROM parent').get();
+    if (p) db.prepare('INSERT INTO users (username, salt, hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(p.username, p.salt, p.hash, 'admin', Date.now());
+    db.exec('DROP TABLE parent;');
+  }
+  // Add user_id to sessions if missing (old sessions had no user tracking).
+  if (tableExists('sessions') && !has('sessions', 'user_id')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN user_id INTEGER;');
+    // Old sessions belong to the first (admin) user.
+    const first = db.prepare('SELECT id FROM users WHERE role = ? LIMIT 1').get('admin');
+    if (first) db.prepare('UPDATE sessions SET user_id = ? WHERE user_id IS NULL').run(first.id);
+  }
+  // Add user_id to device if missing (old devices have no owner).
+  if (tableExists('device') && !has('device', 'user_id')) {
+    db.exec('ALTER TABLE device ADD COLUMN user_id INTEGER;');
+    // Existing devices belong to the first admin user.
+    const first = db.prepare('SELECT id FROM users WHERE role = ? LIMIT 1').get('admin');
+    if (first) db.prepare('UPDATE device SET user_id = ? WHERE user_id IS NULL').run(first.id);
+  }
 }
 
 const CALL_KINDS = ['incoming', 'outgoing', 'missed', 'rejected', 'blocked'];
@@ -106,8 +131,8 @@ function createApp({ db, shots, env, lanAddresses }) {
 
   class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
-  const hasParent = () => !!q('SELECT 1 FROM parent').get();
-  let setupCode = hasParent() ? null : cleanCode(env.SETUP_CODE) || code(10);
+  const hasAdmin = () => !!q("SELECT 1 FROM users WHERE role = 'admin'").get();
+  let setupCode = hasAdmin() ? null : cleanCode(env.SETUP_CODE) || code(10);
 
   // ---------- rate limits (memory only) ----------
   const hits = new Map();
@@ -165,6 +190,7 @@ function createApp({ db, shots, env, lanAddresses }) {
 
   const deviceRow = (id) => q('SELECT * FROM device WHERE id = ?').get(id);
   const allDevices = () => q('SELECT * FROM device ORDER BY id').all();
+  const userDevices = (userId) => q('SELECT * FROM device WHERE user_id = ? ORDER BY id').all(userId);
   const isOnline = (d) => !!d && Date.now() - d.last_seen < OFFLINE_MS;
 
   function deviceStatus(d) {
@@ -177,13 +203,24 @@ function createApp({ db, shots, env, lanAddresses }) {
       listen: { on: L.listen === 'on', startedAt: L.listenAt },
     };
   }
-  const devicesPayload = () => ({ devices: allDevices().map(deviceStatus), retentionDays: RETENTION_DAYS });
+  const devicesPayload = (userId) => ({ devices: (userId ? userDevices(userId) : allDevices()).map(deviceStatus), retentionDays: RETENTION_DAYS });
 
   function send(event, data) { for (const r of viewers) r.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
+  // Send an SSE event only to viewers belonging to a specific user.
+  function sendToUser(userId, event, data) {
+    const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const r of viewers) if (r.userId === userId) r.write(msg);
+  }
+  // Send a device status update only to the user who owns that device.
+  function sendDeviceOwner(deviceId) {
+    const d = deviceRow(deviceId);
+    if (!d || !d.user_id) return;
+    sendToUser(d.user_id, 'status', deviceStatus(d));
+  }
   function pushStatus(id) {
     const d = deviceRow(id); if (!d) return;
     const L = live(id), s = deviceStatus(d), key = JSON.stringify({ ...s, lastSeen: 0 });
-    if (key !== L.lastStatus) { L.lastStatus = key; send('status', s); }
+    if (key !== L.lastStatus) { L.lastStatus = key; sendDeviceOwner(id); }
   }
   function changed(id) {
     const L = live(id);
@@ -314,13 +351,19 @@ function createApp({ db, shots, env, lanAddresses }) {
     const m = /(?:^|;\s*)fm_session=([\w-]+)/.exec(req.headers.cookie || '');
     return m && m[1];
   }
-  function isParent(req) {
+  // Returns the signed-in user row (with id, username, role) or null.
+  function getUser(req) {
     const c = cookie(req);
-    return !!c && !!q('SELECT 1 FROM sessions WHERE token_hash = ? AND expires > ?').get(sha(c), Date.now());
+    if (!c) return null;
+    const sess = q('SELECT user_id FROM sessions WHERE token_hash = ? AND expires > ?').get(sha(c), Date.now());
+    if (!sess) return null;
+    return q('SELECT id, username, role FROM users WHERE id = ?').get(sess.user_id) || null;
   }
-  function startSession(req, res) {
+  // Backward-compatible boolean check
+  const isParent = (req) => !!getUser(req);
+  function startSession(req, res, userId) {
     const t = token();
-    q('INSERT INTO sessions VALUES (?, ?)').run(sha(t), Date.now() + SESSION_MS);
+    q('INSERT INTO sessions VALUES (?, ?, ?)').run(sha(t), userId, Date.now() + SESSION_MS);
     const secure = isPrivateHost(req) ? '' : '; Secure';
     reply(res, 200, { ok: true }, { 'Set-Cookie': `fm_session=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}` });
   }
@@ -342,12 +385,13 @@ function createApp({ db, shots, env, lanAddresses }) {
         throw new HttpError(403, 'That code is wrong or has expired.');
       setPairing(null);
       const t = token(), now = Date.now();
-      q('INSERT INTO device (name, number, token_hash, model, paired_at, last_seen, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(pairing.name || null, pairing.number || null, sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
+      const userId = pairing.userId || q("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get()?.id || null;
+      q('INSERT INTO device (user_id, name, number, token_hash, model, paired_at, last_seen, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(userId, pairing.name || null, pairing.number || null, sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
       const id = q('SELECT id FROM device WHERE token_hash = ?').get(sha(t)).id;
       live(id);
       changed(id);
-      send('devices', devicesPayload());
+      if (userId) sendToUser(userId, 'devices', devicesPayload(userId));
       reply(res, 200, { token: t });
     },
 
@@ -416,11 +460,12 @@ function createApp({ db, shots, env, lanAddresses }) {
         }
       });
       seen(d.id);
-      if (added.length) send('notifications', { deviceId: d.id, items: added.slice(-50) });
-      if (us.length) send('usage', { deviceId: d.id });
-      if (ms.length) send('sms', { deviceId: d.id });
-      if (cs.length) send('calls', { deviceId: d.id });
-      if (locs.length) { live(d.id).locateWanted = false; send('location', { deviceId: d.id }); changed(d.id); }
+      const ownerId = d.user_id;
+      if (added.length && ownerId) sendToUser(ownerId, 'notifications', { deviceId: d.id, items: added.slice(-50) });
+      if (us.length && ownerId) sendToUser(ownerId, 'usage', { deviceId: d.id });
+      if (ms.length && ownerId) sendToUser(ownerId, 'sms', { deviceId: d.id });
+      if (cs.length && ownerId) sendToUser(ownerId, 'calls', { deviceId: d.id });
+      if (locs.length) { live(d.id).locateWanted = false; if (ownerId) sendToUser(ownerId, 'location', { deviceId: d.id }); changed(d.id); }
       reply(res, 200, { ok: true });
     },
 
@@ -457,7 +502,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       q('INSERT INTO screenshots (id, device_id, taken_at) VALUES (?, ?, ?)').run(id, d.id, Date.now());
       L.shot = null;
       changed(d.id);
-      send('screenshot', { deviceId: d.id, id });
+      if (d.user_id) sendToUser(d.user_id, 'screenshot', { deviceId: d.id, id });
       reply(res, 200, { ok: true });
     },
 
@@ -488,16 +533,17 @@ function createApp({ db, shots, env, lanAddresses }) {
 
   // ---------- dashboard API ----------
   const range = (url) => [time(url.searchParams.get('from') || 0), time(url.searchParams.get('to') || Date.now() + 86400000)];
-  // Which phone the dashboard is asking about. Defaults to the first one paired.
-  function pick(url) {
+  // Which phone the dashboard is asking about. Scoped to the signed-in user's devices.
+  function pick(url, user) {
+    const devs = userDevices(user.id);
     const id = Number(url.searchParams.get('device')) || 0;
-    const d = id ? deviceRow(id) : allDevices()[0];
+    const d = id ? devs.find((x) => x.id === id) : devs[0];
     if (!d) throw new HttpError(409, 'No phone is paired yet.');
     return d;
   }
   // Newest first, by date and search words, 50 at a time. Table and column names come only from the two calls below.
-  function logRows(res, url, table, columns) {
-    const d = pick(url), p = url.searchParams, [from, to] = range(url);
+  function logRows(res, url, table, columns, user) {
+    const d = pick(url, user), p = url.searchParams, [from, to] = range(url);
     const where = ['device_id = ?', 'time >= ?', 'time < ?'], args = [d.id, from, to];
     for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
       where.push('(' + columns.map((c) => `instr(lower(${c}), lower(?))`).join(' OR ') + ')');
@@ -512,73 +558,77 @@ function createApp({ db, shots, env, lanAddresses }) {
   }
 
   const openApi = {
-    async 'GET /api/me'(req, res) { reply(res, 200, { needsSetup: !hasParent(), signedIn: isParent(req) }); },
+    async 'GET /api/me'(req, res) {
+      const user = getUser(req);
+      reply(res, 200, { needsSetup: !hasAdmin(), signedIn: !!user, ...(user ? { id: user.id, username: user.username, role: user.role } : {}) });
+    },
 
     async 'POST /api/setup'(req, res) {
       guard(req, 'setup');
       const b = await json(req);
-      if (hasParent() || !setupCode) throw new HttpError(409, 'A parent account already exists. Sign in instead.');
+      if (hasAdmin() || !setupCode) throw new HttpError(409, 'An admin account already exists. Sign in instead.');
       if (!safeEq(cleanCode(b.code), setupCode)) throw new HttpError(403, 'That setup code is wrong. It was printed when you set up the server.');
       const username = str(b.username, 60).trim(), pw = typeof b.password === 'string' ? b.password : '';
       if (!username) throw new HttpError(400, 'Choose a user name.');
       if (pw.length < 10 || pw.length > 200) throw new HttpError(400, 'Use a password of at least 10 characters.');
       const salt = crypto.randomBytes(16).toString('hex');
       const hash = await scrypt(pw, salt);
-      if (hasParent()) throw new HttpError(409, 'A parent account already exists. Sign in instead.');
-      q('INSERT INTO parent VALUES (1, ?, ?, ?)').run(username, salt, hash);
+      if (hasAdmin()) throw new HttpError(409, 'An admin account already exists. Sign in instead.');
+      q('INSERT INTO users (username, salt, hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(username, salt, hash, 'admin', Date.now());
+      const userId = q('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(username).id;
       setupCode = null;
-      startSession(req, res);
+      startSession(req, res, userId);
     },
 
     async 'POST /api/login'(req, res) {
       guard(req, 'login');
       const b = await json(req);
-      const p = q('SELECT * FROM parent').get();
+      const u = q('SELECT * FROM users WHERE username = ? COLLATE NOCASE').get(str(b.username, 60).trim());
       const pw = typeof b.password === 'string' ? b.password.slice(0, 200) : '';
-      const hash = await scrypt(pw, p ? p.salt : 'none');
-      const nameOk = safeEq(str(b.username, 60).trim().toLowerCase(), p ? p.username.toLowerCase() : '');
-      if (!p || !safeEq(hash, p.hash) || !nameOk) throw new HttpError(401, 'Wrong user name or password.');
+      const hash = await scrypt(pw, u ? u.salt : 'none');
+      if (!u || !safeEq(hash, u.hash)) throw new HttpError(401, 'Wrong user name or password.');
       hits.delete('login:' + clientIp(req));
-      startSession(req, res);
+      startSession(req, res, u.id);
     },
   };
 
   const parentApi = {
-    async 'POST /api/logout'(req, res) {
+    async 'POST /api/logout'(req, res, url, user) {
       q('DELETE FROM sessions WHERE token_hash = ?').run(sha(cookie(req)));
       for (const r of viewers) if (r.session === cookie(req)) r.end();
       reply(res, 200, { ok: true }, { 'Set-Cookie': 'fm_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' });
     },
-    async 'GET /api/events'(req, res) {
+    async 'GET /api/events'(req, res, url, user) {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store, no-transform' });
       res.session = cookie(req);
+      res.userId = user.id;
       viewers.add(res);
       res.on('close', () => viewers.delete(res));
-      res.write(`event: devices\ndata: ${JSON.stringify(devicesPayload())}\n\n`);
+      res.write(`event: devices\ndata: ${JSON.stringify(devicesPayload(user.id))}\n\n`);
     },
-    // List every paired phone with its live status.
-    async 'GET /api/devices'(req, res) { reply(res, 200, devicesPayload()); },
-    // Make a pairing code for the next phone to join. An optional name and number label it in the dashboard.
-    async 'POST /api/pair-code'(req, res) {
+    // List phones paired to this user.
+    async 'GET /api/devices'(req, res, url, user) { reply(res, 200, devicesPayload(user.id)); },
+    // Make a pairing code for the next phone to join. Devices are owned by the signed-in user.
+    async 'POST /api/pair-code'(req, res, url, user) {
       const b = await json(req).catch(() => ({}));
-      const pairing = { code: code(8), name: str(b.name, 40).trim() || null, number: str(b.number, 24).trim() || null, expires: Date.now() + 10 * 60000 };
+      const pairing = { code: code(8), userId: user.id, name: str(b.name, 40).trim() || null, number: str(b.number, 24).trim() || null, expires: Date.now() + 10 * 60000 };
       setPairing(pairing);
       reply(res, 200, { ...pairing, lan: lanAddresses() });
     },
-    // Edit a phone's label. Sets name and/or number; a field left out of the request is kept as is.
-    async 'POST /api/device/name'(req, res) {
+    // Edit a phone's label. Only the owner can edit.
+    async 'POST /api/device/name'(req, res, url, user) {
       const b = await json(req);
       const d = deviceRow(Number(b.id) || 0);
-      if (!d) throw new HttpError(404, 'No such phone.');
+      if (!d || d.user_id !== user.id) throw new HttpError(404, 'No such phone.');
       const name = 'name' in b ? (str(b.name, 40).trim() || null) : d.name;
       const number = 'number' in b ? (str(b.number, 24).trim() || null) : d.number;
       q('UPDATE device SET name = ?, number = ? WHERE id = ?').run(name, number, d.id);
-      send('devices', devicesPayload());
+      sendToUser(user.id, 'devices', devicesPayload(user.id));
       reply(res, 200, { ok: true });
     },
     // Remove one phone and permanently delete everything it sent.
-    async 'DELETE /api/device'(req, res, url) {
-      const d = pick(url);
+    async 'DELETE /api/device'(req, res, url, user) {
+      const d = pick(url, user);
       resetScreen(d.id);
       for (const s of q('SELECT id FROM screenshots WHERE device_id = ?').all(d.id)) removeShot(s.id);
       for (const t of ['notifications', 'usage', 'sms', 'calls', 'locations']) q(`DELETE FROM ${t} WHERE device_id = ?`).run(d.id);
@@ -586,12 +636,12 @@ function createApp({ db, shots, env, lanAddresses }) {
       q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
       q('DELETE FROM meta WHERE key = ?').run('listenDesired:' + d.id);
       lives.delete(d.id);
-      send('devices', devicesPayload());
+      sendToUser(user.id, 'devices', devicesPayload(user.id));
       reply(res, 200, { ok: true });
     },
 
-    async 'GET /api/notifications'(req, res, url) {
-      const d = pick(url), p = url.searchParams, [from, to] = range(url);
+    async 'GET /api/notifications'(req, res, url, user) {
+      const d = pick(url, user), p = url.searchParams, [from, to] = range(url);
       const where = ['device_id = ?', 'posted_at >= ?', 'posted_at < ?'], args = [d.id, from, to];
       for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
         where.push('(instr(lower(title), lower(?)) OR instr(lower(text), lower(?)) OR instr(lower(app), lower(?)))');
@@ -609,8 +659,8 @@ function createApp({ db, shots, env, lanAddresses }) {
     },
 
     // One entry per app for the period: time in the foreground, opens, notifications, and the raw marks for the day strip.
-    async 'GET /api/activity'(req, res, url) {
-      const d = pick(url), [from, to] = range(url);
+    async 'GET /api/activity'(req, res, url, user) {
+      const d = pick(url, user), [from, to] = range(url);
       const apps = new Map();
       const get = (r) => {
         if (!apps.has(r.pkg)) apps.set(r.pkg, { pkg: r.pkg, app: r.app, messaging: r.messaging, ms: 0, sessions: [], notes: [] });
@@ -624,20 +674,20 @@ function createApp({ db, shots, env, lanAddresses }) {
         get(r).notes.push(r.posted_at);
       reply(res, 200, { apps: [...apps.values()].sort((a, b) => b.ms - a.ms || b.notes.length - a.notes.length) });
     },
-    async 'GET /api/sms'(req, res, url) { logRows(res, url, 'sms', ['number', 'name', 'text']); },
-    async 'GET /api/calls'(req, res, url) { logRows(res, url, 'calls', ['number', 'name', 'kind']); },
+    async 'GET /api/sms'(req, res, url, user) { logRows(res, url, 'sms', ['number', 'name', 'text'], user); },
+    async 'GET /api/calls'(req, res, url, user) { logRows(res, url, 'calls', ['number', 'name', 'kind'], user); },
 
-    // Messages from chat notifications, grouped by contact or group. Group titles arrive as "Group: Sender".
-    async 'GET /api/chats'(req, res, url) {
-      const d = pick(url);
+    // Messages from chat notifications, grouped by contact or group.
+    async 'GET /api/chats'(req, res, url, user) {
+      const d = pick(url, user);
       reply(res, 200, { chats: q(`SELECT n.pkg, n.app, c.chat, c.count, n.title, n.text, n.posted_at AS time FROM
         (SELECT pkg, ${CHAT} AS chat, count(*) AS count, max(posted_at) AS latest FROM notifications
           WHERE messaging = 1 AND title <> '' AND device_id = ? GROUP BY 1, 2) c
         JOIN notifications n ON n.id = (SELECT id FROM notifications WHERE messaging = 1 AND device_id = ? AND pkg = c.pkg AND posted_at = c.latest AND ${CHAT} = c.chat LIMIT 1)
         ORDER BY c.latest DESC LIMIT 200`).all(d.id, d.id) });
     },
-    async 'GET /api/chat'(req, res, url) {
-      const d = pick(url), p = url.searchParams, args = [d.id, p.get('pkg') || '', p.get('chat') || ''];
+    async 'GET /api/chat'(req, res, url, user) {
+      const d = pick(url, user), p = url.searchParams, args = [d.id, p.get('pkg') || '', p.get('chat') || ''];
       const cur = /^(\d+)_(.+)$/.exec(p.get('before') || '');
       if (cur) args.push(+cur[1], +cur[1], cur[2]);
       const rows = q(`SELECT id, title, text, posted_at AS time FROM notifications
@@ -647,28 +697,27 @@ function createApp({ db, shots, env, lanAddresses }) {
       if (more) rows.pop();
       reply(res, 200, { items: rows.reverse(), older: more ? rows[0].time + '_' + rows[0].id : null });
     },
-    async 'GET /api/apps'(req, res, url) {
-      const d = pick(url);
+    async 'GET /api/apps'(req, res, url, user) {
+      const d = pick(url, user);
       reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications WHERE device_id = ? GROUP BY pkg ORDER BY app COLLATE NOCASE').all(d.id) });
     },
 
-    async 'GET /api/locations'(req, res, url) {
-      const d = pick(url), [from, to] = range(url);
+    async 'GET /api/locations'(req, res, url, user) {
+      const d = pick(url, user), [from, to] = range(url);
       reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, bearing, time FROM locations WHERE device_id = ? AND time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(d.id, from, to) });
     },
-    async 'POST /api/locate'(req, res, url) {
-      const d = pick(url), L = live(d.id);
+    async 'POST /api/locate'(req, res, url, user) {
+      const d = pick(url, user), L = live(d.id);
       if (!isOnline(deviceRow(d.id))) throw new HttpError(409, 'The phone is offline, so it cannot be located right now.');
       if (!L.locateWanted) { L.locateWanted = true; changed(d.id); }
       reply(res, 200, { ok: true });
     },
 
-    // Listen: hear the child live. The child's phone shows a standing notice while this is on.
-    async 'POST /api/listen/on'(req, res, url) { const d = pick(url); setListen(d.id, true); reply(res, 200, deviceStatus(deviceRow(d.id))); },
-    async 'POST /api/listen/off'(req, res, url) { const d = pick(url); setListen(d.id, false); reply(res, 200, deviceStatus(deviceRow(d.id))); },
-    // Long-poll for the next audio chunk after a given sequence number; 204 if none arrives in time.
-    async 'GET /api/audio'(req, res, url) {
-      const d = pick(url), L = live(d.id);
+    // Listen: hear the child live.
+    async 'POST /api/listen/on'(req, res, url, user) { const d = pick(url, user); setListen(d.id, true); reply(res, 200, deviceStatus(deviceRow(d.id))); },
+    async 'POST /api/listen/off'(req, res, url, user) { const d = pick(url, user); setListen(d.id, false); reply(res, 200, deviceStatus(deviceRow(d.id))); },
+    async 'GET /api/audio'(req, res, url, user) {
+      const d = pick(url, user), L = live(d.id);
       if (L.listen !== 'on') throw new HttpError(409, 'Listening is off');
       const after = Number(url.searchParams.get('after') || 0);
       const give = () => {
@@ -684,31 +733,29 @@ function createApp({ db, shots, env, lanAddresses }) {
       res.on('close', () => { clearTimeout(timer); L.audioWaiters.delete(done); });
     },
 
-    // Turn screen viewing on. The phone shows the one-time Allow dialog the first time (and after it restarts).
-    async 'POST /api/screen/enable'(req, res, url) {
-      const d = pick(url);
+    async 'POST /api/screen/enable'(req, res, url, user) {
+      const d = pick(url, user);
       if (live(d.id).screen.desired !== 'on') setDesired(d.id, 'on', null);
       reply(res, 200, deviceStatus(deviceRow(d.id)));
     },
-    async 'POST /api/screen/disable'(req, res, url) { const d = pick(url); setDesired(d.id, 'off', 'disabled'); reply(res, 200, deviceStatus(deviceRow(d.id))); },
-    // Start and stop the live stream. The phone keeps the permission either way.
-    async 'POST /api/screen/watch'(req, res, url) {
-      const d = pick(url), L = live(d.id);
+    async 'POST /api/screen/disable'(req, res, url, user) { const d = pick(url, user); setDesired(d.id, 'off', 'disabled'); reply(res, 200, deviceStatus(deviceRow(d.id))); },
+    async 'POST /api/screen/watch'(req, res, url, user) {
+      const d = pick(url, user), L = live(d.id);
       if (L.screen.desired !== 'on' || !L.phoneReady) throw new HttpError(409, 'Screen viewing is not set up on the phone yet.');
       L.screen.watching = true; L.screen.lastView = Date.now();
       if (!L.screen.startedAt) L.screen.startedAt = Date.now();
       changed(d.id);
       reply(res, 200, deviceStatus(deviceRow(d.id)));
     },
-    async 'POST /api/screen/unwatch'(req, res, url) { const L = live(pick(url).id); if (L.screen.watching) { L.screen.watching = false; changed(L.id); } reply(res, 200, { ok: true }); },
-    async 'POST /api/screen/shot'(req, res, url) {
-      const d = pick(url), L = live(d.id);
+    async 'POST /api/screen/unwatch'(req, res, url, user) { const L = live(pick(url, user).id); if (L.screen.watching) { L.screen.watching = false; changed(L.id); } reply(res, 200, { ok: true }); },
+    async 'POST /api/screen/shot'(req, res, url, user) {
+      const d = pick(url, user), L = live(d.id);
       if (L.screen.desired !== 'on' || !L.phoneReady) throw new HttpError(409, 'Turn on screen viewing first.');
       if (!L.shot) { L.shot = crypto.randomUUID(); changed(d.id); }
       reply(res, 200, { id: L.shot });
     },
-    async 'GET /api/screen/frame'(req, res, url) {
-      const d = pick(url), L = live(d.id);
+    async 'GET /api/screen/frame'(req, res, url, user) {
+      const d = pick(url, user), L = live(d.id);
       if (L.screen.desired !== 'on') throw new HttpError(409, 'Not sharing');
       L.screen.watching = true; L.screen.lastView = Date.now();
       const after = Number(url.searchParams.get('after') || 0);
@@ -722,9 +769,66 @@ function createApp({ db, shots, env, lanAddresses }) {
       L.frameWaiters.add(done);
       res.on('close', () => { clearTimeout(timer); L.frameWaiters.delete(done); });
     },
-    async 'GET /api/screenshots'(req, res, url) {
-      const d = pick(url), [from, to] = range(url);
+    async 'GET /api/screenshots'(req, res, url, user) {
+      const d = pick(url, user), [from, to] = range(url);
       reply(res, 200, { items: q('SELECT id, taken_at AS time FROM screenshots WHERE device_id = ? AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT 200').all(d.id, from, to) });
+    },
+  };
+
+  // ---------- admin-only API (user management) ----------
+  const adminApi = {
+    async 'GET /api/users'(req, res, url, user) {
+      const users = q('SELECT id, username, role, created_at FROM users ORDER BY id').all();
+      const counts = {};
+      for (const d of allDevices()) counts[d.user_id] = (counts[d.user_id] || 0) + 1;
+      reply(res, 200, { users: users.map((u) => ({ ...u, deviceCount: counts[u.id] || 0 })) });
+    },
+    async 'POST /api/users'(req, res, url, user) {
+      const b = await json(req);
+      const username = str(b.username, 60).trim(), pw = typeof b.password === 'string' ? b.password : '';
+      if (!username) throw new HttpError(400, 'Choose a user name.');
+      if (pw.length < 8 || pw.length > 200) throw new HttpError(400, 'Use a password of at least 8 characters.');
+      if (q('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(username)) throw new HttpError(409, 'That user name is already taken.');
+      const role = b.role === 'admin' ? 'admin' : 'user';
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = await scrypt(pw, salt);
+      q('INSERT INTO users (username, salt, hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(username, salt, hash, role, Date.now());
+      reply(res, 200, { ok: true });
+    },
+    async 'DELETE /api/users'(req, res, url, user) {
+      const id = Number(url.searchParams.get('id'));
+      if (!id) throw new HttpError(400, 'Missing user id.');
+      if (id === user.id) throw new HttpError(400, 'You cannot delete your own account.');
+      const target = q('SELECT id, username, role FROM users WHERE id = ?').get(id);
+      if (!target) throw new HttpError(404, 'No such user.');
+      // Delete user's devices and all their data
+      for (const d of userDevices(id)) {
+        resetScreen(d.id);
+        for (const s of q('SELECT id FROM screenshots WHERE device_id = ?').all(d.id)) removeShot(s.id);
+        for (const t of ['notifications', 'usage', 'sms', 'calls', 'locations']) q(`DELETE FROM ${t} WHERE device_id = ?`).run(d.id);
+        q('DELETE FROM device WHERE id = ?').run(d.id);
+        q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
+        q('DELETE FROM meta WHERE key = ?').run('listenDesired:' + d.id);
+        lives.delete(d.id);
+      }
+      q('DELETE FROM sessions WHERE user_id = ?').run(id);
+      q('DELETE FROM users WHERE id = ?').run(id);
+      reply(res, 200, { ok: true });
+    },
+    async 'POST /api/users/password'(req, res, url, user) {
+      const b = await json(req);
+      const id = Number(b.id);
+      if (!id) throw new HttpError(400, 'Missing user id.');
+      const target = q('SELECT id FROM users WHERE id = ?').get(id);
+      if (!target) throw new HttpError(404, 'No such user.');
+      const pw = typeof b.password === 'string' ? b.password : '';
+      if (pw.length < 8 || pw.length > 200) throw new HttpError(400, 'Use a password of at least 8 characters.');
+      const salt = crypto.randomBytes(16).toString('hex');
+      const hash = await scrypt(pw, salt);
+      q('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, id);
+      // Invalidate that user's sessions so they must sign in again.
+      if (id !== user.id) q('DELETE FROM sessions WHERE user_id = ?').run(id);
+      reply(res, 200, { ok: true });
     },
   };
 
@@ -738,13 +842,22 @@ function createApp({ db, shots, env, lanAddresses }) {
     // Browsers will not let another site add this header, which blocks forged requests.
     if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'dashboard') throw new HttpError(403, 'Forbidden');
     if (Object.hasOwn(openApi, key)) return openApi[key](req, res, url);
-    if (!isParent(req)) throw new HttpError(401, 'Sign in first.');
-    if (Object.hasOwn(parentApi, key)) return parentApi[key](req, res, url);
+    const user = getUser(req);
+    if (!user) throw new HttpError(401, 'Sign in first.');
+    if (Object.hasOwn(parentApi, key)) return parentApi[key](req, res, url, user);
+    if (Object.hasOwn(adminApi, key)) {
+      if (user.role !== 'admin') throw new HttpError(403, 'Admin access required.');
+      return adminApi[key](req, res, url, user);
+    }
 
     const m = /^\/api\/screenshots\/([0-9a-f-]{36})$/.exec(url.pathname);
-    if (m && q('SELECT 1 FROM screenshots WHERE id = ?').get(m[1])) {
-      if (req.method === 'GET') return reply(res, 200, shots.read(m[1]), { 'Content-Type': 'image/jpeg' });
-      if (req.method === 'DELETE') { removeShot(m[1]); return reply(res, 200, { ok: true }); }
+    if (m) {
+      // Verify the screenshot belongs to one of the user's devices
+      const shot = q('SELECT s.id, s.device_id FROM screenshots s JOIN device d ON s.device_id = d.id WHERE s.id = ? AND d.user_id = ?').get(m[1], user.id);
+      if (shot) {
+        if (req.method === 'GET') return reply(res, 200, shots.read(m[1]), { 'Content-Type': 'image/jpeg' });
+        if (req.method === 'DELETE') { removeShot(m[1]); return reply(res, 200, { ok: true }); }
+      }
     }
     throw new HttpError(404, 'Not found');
   }
