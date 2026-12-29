@@ -44,6 +44,9 @@ const act = (fn) => async (e) => {
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const dayName = (t) => new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const midnight = (t) => new Date(t).setHours(0, 0, 0, 0);
+// A phone's initials and a stable colour, so each child's phone has a recognisable face.
+const initials = (d) => ((d.name || d.model || '?').trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('') || '?').toUpperCase();
+const hueOf = (d) => String(((d.id - 1) % 6 + 6) % 6);
 const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
 const isoDay = (t) => { const d = new Date(t); return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-'); };
 function ago(t) {
@@ -109,23 +112,35 @@ function openDashboard() {
     ({ notifications: notificationsView, chats: chatsView, sms: () => logView(body, SMS), calls: () => logView(body, CALLS), messaging: () => activityView(body, true), apps: () => activityView(body, false), screen: screenView, location: locationView, phone: phoneView })[id](body);
   };
   root.replaceChildren(h('.wrap', null,
-    h('header', null, h('img', { src: '/icon.svg', alt: '' }), head,
-      h('button.link', { onclick: act(async () => { await api('POST', '/api/logout'); signedIn = false; start(); }) }, 'Sign out')),
+    h('header.hero', null, head,
+      h('button.link.signout', { onclick: act(async () => { await api('POST', '/api/logout'); signedIn = false; start(); }) }, 'Sign out')),
     nav, warn, body));
 
   const dev = () => devices.find((d) => d.id === deviceId) || null;
+  function batteryChip(p) {
+    if (!Number.isInteger(p.battery)) return null;
+    const low = p.battery <= 15 && !p.charging;
+    return h('.chip.batt' + (p.charging ? '.charging' : '') + (low ? '.low' : ''), { title: p.charging ? 'Charging' : 'Battery level' },
+      h('.battmeter', null, h('i', { style: `width:${Math.max(7, p.battery)}%` })),
+      h('span', null, p.battery + '%' + (p.charging ? ' charging' : '')));
+  }
   function showHeader() {
     const d = dev();
     const picker = devices.length > 1
-      ? h('select.phonepick', { 'aria-label': 'Which phone', onchange: (e) => selectDevice(Number(e.target.value)) },
+      ? h('select.phonepick', { 'aria-label': 'Which phone to view', onchange: (e) => selectDevice(Number(e.target.value)) },
         devices.map((x) => h('option', { value: x.id, selected: x.id === deviceId }, x.name || x.model)))
       : h('h1', null, d ? (d.name || d.model) : 'Family Monitor');
     const live = d && d.screen.watching && d.screen.ready;
-    head.replaceChildren(picker,
-      h('.state.small.soft', null, h('span.dot' + (live ? '.live' : d && d.online ? '.on' : '')),
-        !d ? 'No phone connected yet'
-          : (live ? 'Screen sharing is on' : d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen))
-            + (Number.isInteger(d.phone.battery) ? ` · battery ${d.phone.battery}%${d.phone.charging ? ', charging' : ''}` : '')));
+    const avatar = d
+      ? h('.avatar', { 'data-hue': hueOf(d) }, initials(d))
+      : h('.avatar.none', null, h('img', { src: '/icon.svg', alt: '' }));
+    head.replaceChildren(avatar,
+      h('.info', null, picker,
+        h('.chips', null,
+          h('.chip.status' + (live ? '.live' : d && d.online ? '.on' : '.off'), null,
+            h('span.dot' + (live ? '.live' : d && d.online ? '.on' : '')),
+            !d ? 'No phone connected yet' : live ? 'Screen sharing is on' : d.online ? 'Online' : 'Offline · last seen ' + ago(d.lastSeen)),
+          d ? batteryChip(d.phone) : null)));
     drawWarn();
   }
   function drawWarn() {
@@ -169,7 +184,7 @@ function openDashboard() {
   events.addEventListener('notifications', (e) => { const d = JSON.parse(e.data); if (d.deviceId === deviceId) refresh('notifications', d.items); });
   for (const name of ['usage', 'sms', 'calls', 'location', 'screenshot']) events.addEventListener(name, (e) => { const d = JSON.parse(e.data || '{}'); if (!d.deviceId || d.deviceId === deviceId) refresh(name); });
   events.onerror = () => {
-    head.querySelector('.state')?.replaceChildren(h('span.dot'), 'Connection to the server lost, retrying');
+    head.querySelector('.chip.status')?.replaceChildren(h('span.dot'), 'Reconnecting to the server…');
     if (events?.readyState === EventSource.CLOSED) start();
   };
 }
@@ -529,8 +544,9 @@ function phoneView(body) {
       // Every phone already paired, with rename and remove.
       devices.length ? h('.card', null, h('h2', null, devices.length > 1 ? `Your phones (${devices.length})` : 'Your phone'),
         h('.devlist', null, devices.map((d) => h('.devrow', null,
-          h('div', null, h('b', null, d.name || d.model), d.name ? h('span.soft.small', null, '  ·  ' + d.model) : null,
-            h('.small.soft', null, (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · battery ${d.phone.battery}%` : ''))),
+          h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
+          h('.grow', null, h('b', null, d.name || d.model), d.name ? h('span.soft.small', null, '  ·  ' + d.model) : null,
+            h('.small.soft', null, h('span.dot' + (d.online ? '.on' : ''), null), (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · ${d.phone.battery}%` : ''))),
           h('.row', null,
             h('button.link', { onclick: act(async () => { const name = prompt('Name for this phone', d.name || ''); if (name === null) return; await api('POST', '/api/device/name', { id: d.id, name: name.trim() }); toast('Saved'); }) }, 'Rename'),
             h('button.link.danger', { onclick: act(async () => {
