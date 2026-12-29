@@ -136,6 +136,7 @@ function openDashboard() {
       : h('.avatar.none', null, h('img', { src: '/icon.svg', alt: '' }));
     head.replaceChildren(avatar,
       h('.info', null, picker,
+        d && d.number ? h('.phonenum.small.soft', null, d.number) : null,
         h('.chips', null,
           h('.chip.status' + (live ? '.live' : d && d.online ? '.on' : '.off'), null,
             h('span.dot' + (live ? '.live' : d && d.online ? '.on' : '')),
@@ -530,45 +531,83 @@ function screenView(body) {
 
 // ---------- phone setup ----------
 function phoneView(body) {
-  let shown = null, nameVal = '';
+  let shown = null, nameVal = '', numVal = '', editing = 0, eName = '', eNum = '';
   const box = h('.stack');
   body.append(box);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   // The phone cannot open "localhost"; show this computer's address on the home network instead.
   const address = () => (!local ? location.origin : shown ? shown.lan.join('  or  ') || 'this computer has no network address' : 'shown after you get a code');
-  const getCode = act(async () => { shown = await api('POST', '/api/pair-code', nameVal.trim() ? { name: nameVal.trim() } : {}); draw(); });
+  const getCode = act(async () => {
+    shown = await api('POST', '/api/pair-code', { ...(nameVal.trim() ? { name: nameVal.trim() } : {}), ...(numVal.trim() ? { number: numVal.trim() } : {}) });
+    draw();
+  });
+  const startEdit = (d) => { editing = d.id; eName = d.name || ''; eNum = d.number || ''; draw(); };
+  const cancelEdit = () => { editing = 0; draw(); };
+  const saveEdit = act(async () => {
+    const name = eName.trim() || null, number = eNum.trim() || null;
+    await api('POST', '/api/device/name', { id: editing, name: eName, number: eNum });
+    const d = devices.find((x) => x.id === editing); if (d) { d.name = name; d.number = number; }
+    editing = 0; toast('Saved'); draw();
+  });
+
+  // A paired phone at rest: avatar, name, number, status, and Edit / Remove.
+  const showRow = (d) => h('.devrow', null,
+    h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
+    h('.grow', null,
+      h('b', null, d.name || d.model),
+      d.number ? h('.small.soft', null, d.number) : null,
+      h('.small.soft', null, h('span.dot' + (d.online ? '.on' : ''), null),
+        (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · ${d.phone.battery}%` : '')),
+      d.name ? h('.small.faint', null, d.model) : null),
+    h('.row', null,
+      h('button.link', { onclick: () => startEdit(d) }, 'Edit'),
+      h('button.link.danger', { onclick: act(async () => {
+        if (!confirm(`Remove ${d.name || d.model} and permanently delete all its notifications, SMS, calls, activity and screenshots? This cannot be undone.`)) return;
+        await api('DELETE', '/api/device?device=' + d.id); toast('Phone removed and its history deleted');
+      }) }, 'Remove')));
+
+  // The same row, in edit mode: name and number fields with Save / Cancel.
+  const editRow = (d) => h('.devrow.editing', null,
+    h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
+    h('.grow.editfields', null,
+      h('input', { value: eName, maxLength: 40, placeholder: 'Name, e.g. Aarav', oninput: (e) => { eName = e.target.value; } }),
+      h('input', { value: eNum, maxLength: 24, inputMode: 'tel', placeholder: 'Phone number', oninput: (e) => { eNum = e.target.value; } })),
+    h('.row', null,
+      h('button.main', { onclick: saveEdit }, 'Save'),
+      h('button.link', { onclick: cancelEdit }, 'Cancel')));
 
   function draw() {
-    const nameInput = h('input', { placeholder: 'Name for this phone (optional), e.g. Aarav', maxLength: 40, value: nameVal, oninput: (e) => { nameVal = e.target.value; } });
+    const nameInput = h('input', { 'data-k': 'name', placeholder: 'Name, e.g. Aarav', maxLength: 40, value: nameVal, oninput: (e) => { nameVal = e.target.value; } });
+    const numInput = h('input', { 'data-k': 'num', placeholder: 'Phone number', maxLength: 24, inputMode: 'tel', value: numVal, oninput: (e) => { numVal = e.target.value; } });
+    // Keep focus/caret in the add-form inputs across background redraws (status ticks).
+    const act0 = document.activeElement, keepK = act0 && box.contains(act0) ? act0.dataset.k : null;
+    const caret = keepK ? act0.selectionStart : null;
     box.replaceChildren(...[
-      // Every phone already paired, with rename and remove.
+      // Every phone already paired, each manageable in place.
       devices.length ? h('.card', null, h('h2', null, devices.length > 1 ? `Your phones (${devices.length})` : 'Your phone'),
-        h('.devlist', null, devices.map((d) => h('.devrow', null,
-          h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
-          h('.grow', null, h('b', null, d.name || d.model), d.name ? h('span.soft.small', null, '  ·  ' + d.model) : null,
-            h('.small.soft', null, h('span.dot' + (d.online ? '.on' : ''), null), (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · ${d.phone.battery}%` : ''))),
-          h('.row', null,
-            h('button.link', { onclick: act(async () => { const name = prompt('Name for this phone', d.name || ''); if (name === null) return; await api('POST', '/api/device/name', { id: d.id, name: name.trim() }); toast('Saved'); }) }, 'Rename'),
-            h('button.link.danger', { onclick: act(async () => {
-              if (!confirm(`Remove ${d.name || d.model} and permanently delete all its notifications, SMS, calls, activity and screenshots? This cannot be undone.`)) return;
-              await api('DELETE', '/api/device?device=' + d.id); toast('Phone removed and its history deleted');
-            }) }, 'Remove'))))) ) : null,
-      // Pair a new phone. You can add as many as you like.
+        h('.devlist', null, devices.map((d) => (editing === d.id ? editRow(d) : showRow(d))))) : null,
+      // Add a phone. You can pair as many as you like — each gets its own code.
       h('.card', null, h('h2', null, devices.length ? 'Add another phone' : 'Connect a phone'),
         h('ol', null, h('li', null, 'On the phone, open ', h('b', null, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. The app downloads. Install it and open it.'),
           h('li', null, 'Enter this address: ', h('b', null, address())),
-          h('li', null, 'Enter a pairing code from the button below.')),
-        h('label.field', null, 'Phone name (optional)', nameInput),
+          h('li', null, 'Enter the pairing code below.')),
+        h('.fields2', null,
+          h('label.field', null, 'Phone name (optional)', nameInput),
+          h('label.field', null, 'Phone number (optional)', numInput)),
         shown ? h('div', null, h('.code', null, shown.code.slice(0, 4) + '-' + shown.code.slice(4)), h('p.small.soft', null, `Works once, until ${clock(shown.expires)}. Each phone needs its own code.`)) : null,
         h('button.main', { onclick: getCode }, shown ? 'Get a new code' : 'Get pairing code'),
         h('p.small', null, h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'), h('span.soft', null, ' on this device, to copy it to the phone or install it over USB.'))),
       h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${retentionDays} days are deleted automatically, for every phone.`)),
     ].filter(Boolean));
-    const input = box.querySelector('input'); if (input && document.activeElement !== input && nameVal) { input.focus(); input.setSelectionRange(nameVal.length, nameVal.length); }
+    if (keepK) { const el = box.querySelector(`[data-k="${keepK}"]`); if (el) { el.focus(); if (caret != null) try { el.setSelectionRange(caret, caret); } catch {} } }
   }
   draw();
   let count = devices.length;
-  onStatus = () => { if (devices.length !== count) { count = devices.length; shown = null; } draw(); };
+  // Redraw when a phone is added or removed, or on status changes while not mid-edit (so typing isn't interrupted).
+  onStatus = () => {
+    if (devices.length !== count) { count = devices.length; shown = null; editing = 0; draw(); }
+    else if (!editing) draw();
+  };
 }
 
 start();

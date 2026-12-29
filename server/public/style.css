@@ -199,6 +199,12 @@ details ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 220px; font
 .devrow { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
 .devrow .dot { margin-right: 6px; }
 .devrow .row { display: flex; gap: 2px; flex: none; }
+.devrow.editing { align-items: stretch; }
+.editfields { display: grid; gap: 8px; }
+.editfields input { background: var(--surface); }
+.faint { color: var(--faint); }
+.fields2 { display: grid; gap: 14px; }
+@media (min-width: 560px) { .fields2 { grid-template-columns: 1fr 1fr; } }
 .code { font: 700 2.1rem/1.2 ui-monospace, "SF Mono", Consolas, monospace; letter-spacing: .14em; margin: 10px 0; color: var(--brand-strong); user-select: all; }
 
 /* ---- Sign in ---- */

@@ -12,7 +12,7 @@ const net = require('node:net');
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT, salt TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER);
-CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, token_hash TEXT, model TEXT,
+CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, number TEXT, token_hash TEXT, model TEXT,
   paired_at INTEGER, last_seen INTEGER, status TEXT);
 CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id INTEGER, pkg TEXT, app TEXT, title TEXT, text TEXT,
   messaging INTEGER, posted_at INTEGER);
@@ -44,6 +44,8 @@ function migrate(db) {
         SELECT 1, NULL, token_hash, model, paired_at, last_seen, status FROM device_old;
       DROP TABLE device_old;`);
   }
+  // The phone-number label was added later; give older device tables the column.
+  if (tableExists('device') && !has('device', 'number')) db.exec('ALTER TABLE device ADD COLUMN number TEXT;');
   // Every record table gains device_id; existing rows belong to the first phone.
   for (const t of ['notifications', 'usage', 'sms', 'calls', 'screenshots', 'locations']) {
     if (tableExists(t) && !has(t, 'device_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN device_id INTEGER; UPDATE ${t} SET device_id = 1;`);
@@ -163,7 +165,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   function deviceStatus(d) {
     const L = live(d.id);
     return {
-      id: d.id, name: d.name || null, model: d.model,
+      id: d.id, name: d.name || null, number: d.number || null, model: d.model,
       online: isOnline(d), lastSeen: d.last_seen, pairedAt: d.paired_at,
       phone: JSON.parse(d.status || '{}'),
       screen: { desired: L.screen.desired, ready: L.phoneReady && isOnline(d), silent: L.phoneSilent, watching: L.screen.watching, reason: L.screen.reason, startedAt: L.screen.startedAt, shotPending: !!L.shot },
@@ -320,8 +322,8 @@ function createApp({ db, shots, env, lanAddresses }) {
         throw new HttpError(403, 'That code is wrong or has expired.');
       setPairing(null);
       const t = token(), now = Date.now();
-      q('INSERT INTO device (name, token_hash, model, paired_at, last_seen, status) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(pairing.name || null, sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
+      q('INSERT INTO device (name, number, token_hash, model, paired_at, last_seen, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(pairing.name || null, pairing.number || null, sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
       const id = q('SELECT id FROM device WHERE token_hash = ?').get(sha(t)).id;
       live(id);
       changed(id);
@@ -510,18 +512,21 @@ function createApp({ db, shots, env, lanAddresses }) {
     },
     // List every paired phone with its live status.
     async 'GET /api/devices'(req, res) { reply(res, 200, devicesPayload()); },
-    // Make a pairing code for the next phone to join. An optional name labels it in the dashboard.
+    // Make a pairing code for the next phone to join. An optional name and number label it in the dashboard.
     async 'POST /api/pair-code'(req, res) {
       const b = await json(req).catch(() => ({}));
-      const pairing = { code: code(8), name: str(b.name, 40).trim() || null, expires: Date.now() + 10 * 60000 };
+      const pairing = { code: code(8), name: str(b.name, 40).trim() || null, number: str(b.number, 24).trim() || null, expires: Date.now() + 10 * 60000 };
       setPairing(pairing);
       reply(res, 200, { ...pairing, lan: lanAddresses() });
     },
+    // Edit a phone's label. Sets name and/or number; a field left out of the request is kept as is.
     async 'POST /api/device/name'(req, res) {
       const b = await json(req);
       const d = deviceRow(Number(b.id) || 0);
       if (!d) throw new HttpError(404, 'No such phone.');
-      q('UPDATE device SET name = ? WHERE id = ?').run(str(b.name, 40).trim() || null, d.id);
+      const name = 'name' in b ? (str(b.name, 40).trim() || null) : d.name;
+      const number = 'number' in b ? (str(b.number, 24).trim() || null) : d.number;
+      q('UPDATE device SET name = ?, number = ? WHERE id = ?').run(name, number, d.id);
       send('devices', devicesPayload());
       reply(res, 200, { ok: true });
     },

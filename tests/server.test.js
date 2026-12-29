@@ -234,19 +234,20 @@ test('removing the phone deletes everything and locks it out', async () => {
 });
 
 test('multiple phones: each keeps its own data, status and screen state', async () => {
-  const pair = async (model) => {
-    const code = (await web('POST', '/api/pair-code', { name: model })).body.code;
+  const pair = async (model, number) => {
+    const code = (await web('POST', '/api/pair-code', { name: model, number })).body.code;
     const r = await phone('/device/pair', { code, model }, 'none');
     assert.equal(r.status, 200);
     return r.body.token;
   };
-  const tA = await pair('Phone A');
-  const tB = await pair('Phone B');
+  const tA = await pair('Phone A', '+91 90000 11111');
+  const tB = await pair('Phone B', '+91 90000 22222');
   let devices = (await web('GET', '/api/devices')).body.devices;
   assert.equal(devices.length, 2);
   const A = devices.find((d) => d.model === 'Phone A'), Bd = devices.find((d) => d.model === 'Phone B');
   assert.ok(A && Bd);
   assert.equal(A.name, 'Phone A', 'name from the pairing code sticks');
+  assert.equal(A.number, '+91 90000 11111', 'number from the pairing code sticks');
 
   // The same raw id from two phones must not collide or overwrite.
   await phone('/device/events', { notifications: [{ id: 'n1', pkg: 'com.whatsapp', app: 'WhatsApp', title: 'Asha', text: 'from A', messaging: true, time: noon }] }, tA);
@@ -257,9 +258,13 @@ test('multiple phones: each keeps its own data, status and screen state', async 
   assert.deepEqual([nB.length, nB[0].text], [1, 'from B']);
   assert.deepEqual((await web('GET', '/api/chats?device=' + Bd.id)).body.chats.map((c) => c.chat), ['Ravi']);
 
-  // Rename one phone.
-  assert.equal((await web('POST', '/api/device/name', { id: Bd.id, name: 'Kid 2' })).status, 200);
-  assert.equal((await web('GET', '/api/devices')).body.devices.find((d) => d.id === Bd.id).name, 'Kid 2');
+  // Edit one phone's name and number; the other field is left out and must be kept.
+  assert.equal((await web('POST', '/api/device/name', { id: Bd.id, name: 'Kid 2', number: '+91 98888 00000' })).status, 200);
+  let b2 = (await web('GET', '/api/devices')).body.devices.find((d) => d.id === Bd.id);
+  assert.deepEqual([b2.name, b2.number], ['Kid 2', '+91 98888 00000']);
+  assert.equal((await web('POST', '/api/device/name', { id: Bd.id, name: 'Kid Two' })).status, 200);
+  b2 = (await web('GET', '/api/devices')).body.devices.find((d) => d.id === Bd.id);
+  assert.deepEqual([b2.name, b2.number], ['Kid Two', '+91 98888 00000'], 'omitted number is kept');
 
   // Screen state is independent per phone.
   await web('POST', '/api/screen/enable?device=' + A.id);

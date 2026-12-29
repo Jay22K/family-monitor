@@ -29,7 +29,9 @@ There are two parts: the **Android app** on the child's phone, and the **server 
 
 ## More than one phone
 
-You can pair as many phones as you like to the same dashboard — each child on their own phone. Every phone installs the **same app** and pairs with its **own** pairing code (Phone setup → Add another phone). When more than one is paired, a **phone picker** appears at the top of the dashboard; pick a phone and every tab (notifications, chats, SMS, calls, activity, screen, location) shows only that phone. Each phone keeps its own data, status, and screen-viewing state, entirely separate from the others. You can give each phone a name, and remove any one phone (which deletes only that phone's history) without touching the rest.
+You can pair as many phones as you like to the same dashboard — each child on their own phone. Every phone installs the **same app** and pairs with its **own** pairing code (Phone setup → Add another phone). When more than one is paired, a **phone picker** appears at the top of the dashboard; pick a phone and every tab (notifications, chats, SMS, calls, activity, screen, location) shows only that phone. Each phone keeps its own data, status, and screen-viewing state, entirely separate from the others.
+
+Managing phones is all on the **Phone setup** tab. Each phone can be given a **name** and a **phone number** (both optional) — set them when you create the pairing code, or edit them any time in place with the **Edit** button on that phone's row. Names and coloured initials make each child's phone easy to tell apart in the picker and lists. **Remove** deletes just that one phone's history and leaves the rest untouched.
 
 ## What you can see (dashboard tabs)
 
