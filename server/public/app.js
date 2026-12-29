@@ -97,7 +97,7 @@ function gate(setup) {
     h('img', { src: '/icon.svg', alt: '' }),
     h('h1', null, setup ? 'Create the parent login' : 'Family Monitor'),
     setup && h('p.soft.small', null, 'Use at least 10 characters. Only one parent login exists.'), form),
-    h(‘p.small.download’, null, ‘On your child’s phone? ‘, h(‘a’, { href: ‘/app’ }, ‘Install the Android app’))));
+    h('p.small.download', null, 'On your child’s phone? ', h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'))));
 }
 
 // ---------- shell ----------
@@ -670,7 +670,7 @@ function phoneView(body) {
         h('.devlist', null, devices.map((d) => (editing === d.id ? editRow(d) : showRow(d))))) : null,
       // Add a phone. You can pair as many as you like — each gets its own code.
       h('.card', null, h('h2', null, devices.length ? 'Add another phone' : 'Connect a phone'),
-        h('ol', null, h('li', null, 'On the phone, open ', h('b', null, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. Follow the install guide, then open the app.'),
+        h('ol', null, h('li', null, 'On the phone, open ', h('b', null, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. The app downloads. Install it and open it.'),
           h('li', null, 'Enter this address: ', h('b', null, address())),
           h('li', null, 'Enter the pairing code below.')),
         h('.fields2', null,
@@ -678,7 +678,7 @@ function phoneView(body) {
           h('label.field', null, 'Phone number (optional)', numInput)),
         shown ? h('div', null, h('.code', null, shown.code.slice(0, 4) + '-' + shown.code.slice(4)), h('p.small.soft', null, `Works once, until ${clock(shown.expires)}. Each phone needs its own code.`)) : null,
         h('button.main', { onclick: getCode }, shown ? 'Get a new code' : 'Get pairing code'),
-        h('p.small', null, h('a', { href: '/app' }, 'Install guide & download'), h('span.soft', null, ' — step-by-step instructions for the child\'s phone.'))),
+        h('p.small', null, h('a', { href: '/FamilyMonitor.apk' }, 'Download the Android app'), h('span.soft', null, ' on this device, to copy it to the phone or install it over USB.'))),
       h('.card', null, h('h2', null, 'Stored history'), h('p', null, `Records older than ${retentionDays} days are deleted automatically, for every phone.`)),
     ].filter(Boolean));
     if (keepK) { const el = box.querySelector(`[data-k="${keepK}"]`); if (el) { el.focus(); if (caret != null) try { el.setSelectionRange(caret, caret); } catch {} } }
