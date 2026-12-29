@@ -69,7 +69,7 @@ async function main() {
 
   let queue = Promise.resolve();
   const later = (what, fn) => (queue = queue.then(fn).catch((e) => console.error(what, e.message)));
-  const important = () => JSON.stringify([db.prepare('SELECT hash FROM parent').get(), db.prepare('SELECT token_hash FROM device').get()]);
+  const important = () => JSON.stringify([db.prepare('SELECT count(*) c FROM users').get(), db.prepare('SELECT token_hash FROM device LIMIT 1').get()]);
   let known = important(), last = Date.now();
   const backup = () => {
     last = Date.now(); known = important();
