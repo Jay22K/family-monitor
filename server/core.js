@@ -362,7 +362,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   const isParent = (req) => !!getUser(req);
   function startSession(req, res, userId) {
     const t = token();
-    q('INSERT INTO sessions VALUES (?, ?, ?)').run(sha(t), userId, Date.now() + SESSION_MS);
+    q('INSERT INTO sessions (token_hash, user_id, expires) VALUES (?, ?, ?)').run(sha(t), userId, Date.now() + SESSION_MS);
     const secure = isPrivateHost(req) ? '' : '; Secure';
     reply(res, 200, { ok: true }, { 'Set-Cookie': `fm_session=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1000}${secure}` });
   }
