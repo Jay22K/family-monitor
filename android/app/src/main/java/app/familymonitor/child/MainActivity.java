@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
         box.addView(Ui.text(this, "Connect to the parent dashboard", 22, true));
         box.addView(Ui.text(this, "For the parent: in the dashboard, open Phone setup and get a pairing code.", 16, false));
         final EditText server = Ui.input(this, "Dashboard address", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        server.setText("https://family-monitor-92y7.onrender.com");
         final EditText code = Ui.input(this, "Pairing code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         final TextView message = Ui.text(this, "", 16, false);
         box.addView(server);
@@ -100,6 +101,10 @@ public final class MainActivity extends Activity {
                             SyncService.start(MainActivity.this);
                             box.removeAllViews();
                             drawStatus();
+                            // Auto-request screen viewing permission on first pair
+                            if (!ScreenService.isReady() && !Phone.canSilentCapture(MainActivity.this)) {
+                                startActivity(ScreenRequestActivity.intent(MainActivity.this));
+                            }
                         }
                     }
                 });
