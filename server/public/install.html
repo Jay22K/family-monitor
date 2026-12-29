@@ -9,7 +9,7 @@
 <body>
 
 <!-- Hero -->
-<div class="hero">
+<div class="hero" id="top">
   <div class="hero-icon">
     <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3" fill="none"/><line x1="12" y1="18" x2="12" y2="18.01" stroke-width="3"/></svg>
   </div>
@@ -35,6 +35,10 @@
     <div class="step-label">Turn off Auto Blocker</div>
     <p class="step-desc">On the child's phone, open <b>Settings</b> and turn off Auto Blocker so the APK can be installed.</p>
     <div class="step-path">Settings <span class="arr">&#x203A;</span> Security and privacy <span class="arr">&#x203A;</span> Auto Blocker <span class="arr">&#x203A;</span> <b>OFF</b></div>
+    <a class="intent-btn" href="intent:#Intent;action=android.settings.SECURITY_SETTINGS;end">
+      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      Open Security Settings
+    </a>
   </div>
 </div>
 
@@ -42,7 +46,11 @@
   <div class="step-num">2</div>
   <div class="step-body">
     <div class="step-label">Install APKMirror Installer</div>
-    <p class="step-desc">Open the <b>Play Store</b> on the child's phone and install <a href="https://play.google.com/store/apps/details?id=com.apkmirror.helper.prod"><b>APKMirror Installer</b></a> (free). This app can install APKs that Samsung's default installer blocks.</p>
+    <p class="step-desc">Open the <b>Play Store</b> on the child's phone and install <b>APKMirror Installer</b> (free). This app can install APKs that Samsung's default installer blocks.</p>
+    <a class="intent-btn" href="market://details?id=com.apkmirror.helper.prod">
+      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      Open in Play Store
+    </a>
   </div>
 </div>
 
@@ -51,6 +59,10 @@
   <div class="step-body">
     <div class="step-label">Download the APK</div>
     <p class="step-desc">On the child's phone, tap the <b>Download</b> button above. The file will save to the phone's Downloads folder.</p>
+    <a class="intent-btn scroll-top" href="#top">
+      <svg viewBox="0 0 24 24"><path d="M12 19V5m0 0l-5 5m5-5l5 5"/></svg>
+      Scroll to Download
+    </a>
   </div>
 </div>
 
@@ -60,6 +72,10 @@
     <div class="step-label">Install the app</div>
     <p class="step-desc">Tap the downloaded file to install. If Samsung blocks the install, use APKMirror Installer instead:</p>
     <div class="step-path">APKMirror Installer <span class="arr">&#x203A;</span> Install APKs <span class="arr">&#x203A;</span> Downloads <span class="arr">&#x203A;</span> FamilyMonitor.apk <span class="arr">&#x203A;</span> <b>Install</b></div>
+    <a class="intent-btn" href="intent:#Intent;action=android.intent.action.VIEW;type=application/vnd.android.package-archive;end">
+      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      Open Downloads
+    </a>
   </div>
 </div>
 
@@ -69,6 +85,10 @@
     <div class="step-label">Allow restricted settings</div>
     <p class="step-desc">If any permission is greyed out in the app, enable restricted settings for Companion:</p>
     <div class="step-path">Settings <span class="arr">&#x203A;</span> Apps <span class="arr">&#x203A;</span> Companion <span class="arr">&#x203A;</span> <b>&#x22EE;</b> <span class="arr">&#x203A;</span> <b>Allow restricted settings</b></div>
+    <a class="intent-btn" href="intent:#Intent;action=android.settings.APPLICATION_DETAILS_SETTINGS;data=package:app.familymonitor.child;end">
+      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      Open Companion App Info
+    </a>
   </div>
 </div>
 
