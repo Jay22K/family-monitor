@@ -31,6 +31,11 @@ input, select { border: 1px solid var(--line); background: var(--card); border-r
 header { display: flex; align-items: center; gap: 12px; padding: 16px 0 12px; }
 header img { width: 36px; height: 36px; }
 header .who { flex: 1; min-width: 0; }
+.who h1 { margin: 0; }
+.phonepick { font-size: 1.15rem; font-weight: 600; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 4px 30px 4px 10px; max-width: 100%; }
+.devlist { display: grid; gap: 10px; margin-top: 6px; }
+.devrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.devrow .row { display: flex; gap: 4px; flex: none; }
 .state { display: inline-flex; align-items: center; gap: 7px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--soft); flex: none; }
 .dot.on { background: var(--green); } .dot.live { background: var(--orange); }

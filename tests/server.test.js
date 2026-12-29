@@ -111,7 +111,7 @@ test('locations: stored, validated, searchable by date; locate request reaches t
   for (let i = 0; i < 2; i++) assert.equal((await phone('/device/events', { locations: locs })).status, 200);
   const items = (await web('GET', '/api/locations')).body.items;
   assert.equal(items.length, 2, 'the out-of-range point is rejected, duplicates ignored');
-  assert.equal(items[0].id, 'g2');
+  assert.equal(items[0].id, '1:g2', 'ids are namespaced per phone');
   assert.equal((await web('GET', `/api/locations?from=${noon + 30000}&to=${noon + 90000}`)).body.items.length, 1);
   // locate request is passed to the phone and cleared once a fix arrives
   const r = await web('POST', '/api/locate');
@@ -228,5 +228,49 @@ test('sign out ends the session; repeated wrong passwords are blocked', async ()
 test('removing the phone deletes everything and locks it out', async () => {
   assert.equal((await web('DELETE', '/api/device')).status, 200);
   assert.equal((await phone('/device/poll', { v: 0 })).status, 401);
-  for (const u of ['notifications', 'sms', 'calls']) assert.equal((await web('GET', '/api/' + u)).body.items.length, 0);
+  assert.equal((await web('GET', '/api/devices')).body.devices.length, 0);
+  // With no phone paired, data endpoints report there is nothing to show.
+  for (const u of ['notifications', 'sms', 'calls']) assert.equal((await web('GET', '/api/' + u)).status, 409);
+});
+
+test('multiple phones: each keeps its own data, status and screen state', async () => {
+  const pair = async (model) => {
+    const code = (await web('POST', '/api/pair-code', { name: model })).body.code;
+    const r = await phone('/device/pair', { code, model }, 'none');
+    assert.equal(r.status, 200);
+    return r.body.token;
+  };
+  const tA = await pair('Phone A');
+  const tB = await pair('Phone B');
+  let devices = (await web('GET', '/api/devices')).body.devices;
+  assert.equal(devices.length, 2);
+  const A = devices.find((d) => d.model === 'Phone A'), Bd = devices.find((d) => d.model === 'Phone B');
+  assert.ok(A && Bd);
+  assert.equal(A.name, 'Phone A', 'name from the pairing code sticks');
+
+  // The same raw id from two phones must not collide or overwrite.
+  await phone('/device/events', { notifications: [{ id: 'n1', pkg: 'com.whatsapp', app: 'WhatsApp', title: 'Asha', text: 'from A', messaging: true, time: noon }] }, tA);
+  await phone('/device/events', { notifications: [{ id: 'n1', pkg: 'com.whatsapp', app: 'WhatsApp', title: 'Ravi', text: 'from B', messaging: true, time: noon }] }, tB);
+  const nA = (await web('GET', '/api/notifications?device=' + A.id)).body.items;
+  const nB = (await web('GET', '/api/notifications?device=' + Bd.id)).body.items;
+  assert.deepEqual([nA.length, nA[0].text], [1, 'from A']);
+  assert.deepEqual([nB.length, nB[0].text], [1, 'from B']);
+  assert.deepEqual((await web('GET', '/api/chats?device=' + Bd.id)).body.chats.map((c) => c.chat), ['Ravi']);
+
+  // Rename one phone.
+  assert.equal((await web('POST', '/api/device/name', { id: Bd.id, name: 'Kid 2' })).status, 200);
+  assert.equal((await web('GET', '/api/devices')).body.devices.find((d) => d.id === Bd.id).name, 'Kid 2');
+
+  // Screen state is independent per phone.
+  await web('POST', '/api/screen/enable?device=' + A.id);
+  devices = (await web('GET', '/api/devices')).body.devices;
+  assert.equal(devices.find((d) => d.id === A.id).screen.desired, 'on');
+  assert.equal(devices.find((d) => d.id === Bd.id).screen.desired, 'off');
+
+  // Removing one leaves the other and its data untouched, and locks out the removed phone.
+  assert.equal((await web('DELETE', '/api/device?device=' + A.id)).status, 200);
+  const left = (await web('GET', '/api/devices')).body.devices;
+  assert.deepEqual([left.length, left[0].id], [1, Bd.id]);
+  assert.equal((await web('GET', '/api/notifications?device=' + Bd.id)).body.items.length, 1);
+  assert.equal((await phone('/device/poll', { v: 0 }, tA)).status, 401);
 });

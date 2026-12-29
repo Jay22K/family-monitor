@@ -7,26 +7,56 @@
 const crypto = require('node:crypto');
 const net = require('node:net');
 
+// Each paired phone is a row in `device`. Every record carries the device_id it came from,
+// and phone-supplied ids are stored prefixed with the device id, so ids never collide across phones.
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS parent (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT, salt TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, expires INTEGER);
-CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY CHECK (id = 1), token_hash TEXT, model TEXT,
+CREATE TABLE IF NOT EXISTS device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, token_hash TEXT, model TEXT,
   paired_at INTEGER, last_seen INTEGER, status TEXT);
-CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, pkg TEXT, app TEXT, title TEXT, text TEXT,
+CREATE TABLE IF NOT EXISTS notifications (id TEXT PRIMARY KEY, device_id INTEGER, pkg TEXT, app TEXT, title TEXT, text TEXT,
   messaging INTEGER, posted_at INTEGER);
-CREATE INDEX IF NOT EXISTS n_time ON notifications (posted_at);
-CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, pkg TEXT, app TEXT, messaging INTEGER,
+CREATE TABLE IF NOT EXISTS usage (id TEXT PRIMARY KEY, device_id INTEGER, pkg TEXT, app TEXT, messaging INTEGER,
   start_at INTEGER, end_at INTEGER);
-CREATE INDEX IF NOT EXISTS u_time ON usage (start_at);
-CREATE TABLE IF NOT EXISTS sms (id TEXT PRIMARY KEY, number TEXT, name TEXT, text TEXT, sent INTEGER, time INTEGER);
-CREATE INDEX IF NOT EXISTS s_time ON sms (time);
-CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, number TEXT, name TEXT, kind TEXT, seconds INTEGER, time INTEGER);
-CREATE INDEX IF NOT EXISTS c_time ON calls (time);
-CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, taken_at INTEGER);
-CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, lat REAL, lng REAL, accuracy REAL, time INTEGER);
-CREATE INDEX IF NOT EXISTS l_time ON locations (time);
+CREATE TABLE IF NOT EXISTS sms (id TEXT PRIMARY KEY, device_id INTEGER, number TEXT, name TEXT, text TEXT, sent INTEGER, time INTEGER);
+CREATE TABLE IF NOT EXISTS calls (id TEXT PRIMARY KEY, device_id INTEGER, number TEXT, name TEXT, kind TEXT, seconds INTEGER, time INTEGER);
+CREATE TABLE IF NOT EXISTS screenshots (id TEXT PRIMARY KEY, device_id INTEGER, taken_at INTEGER);
+CREATE TABLE IF NOT EXISTS locations (id TEXT PRIMARY KEY, device_id INTEGER, lat REAL, lng REAL, accuracy REAL, time INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
+// The device_id indexes are created in migrate(), after the columns are guaranteed to exist
+// (an old database's record tables predate device_id, so an index in SCHEMA would fail on them).
+
+// Bring an older single-phone database up to the multi-phone shape, in place, keeping all history.
+function migrate(db) {
+  const has = (table, colName) => {
+    try { return db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === colName); }
+    catch { return true; }
+  };
+  const tableExists = (t) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t);
+  // The old `device` table had CHECK (id = 1) and no `name` column. Rebuild it, keeping the one phone as id 1.
+  if (tableExists('device') && !has('device', 'name')) {
+    db.exec(`
+      ALTER TABLE device RENAME TO device_old;
+      CREATE TABLE device (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, token_hash TEXT, model TEXT,
+        paired_at INTEGER, last_seen INTEGER, status TEXT);
+      INSERT INTO device (id, name, token_hash, model, paired_at, last_seen, status)
+        SELECT 1, NULL, token_hash, model, paired_at, last_seen, status FROM device_old;
+      DROP TABLE device_old;`);
+  }
+  // Every record table gains device_id; existing rows belong to the first phone.
+  for (const t of ['notifications', 'usage', 'sms', 'calls', 'screenshots', 'locations']) {
+    if (tableExists(t) && !has(t, 'device_id')) db.exec(`ALTER TABLE ${t} ADD COLUMN device_id INTEGER; UPDATE ${t} SET device_id = 1;`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS n_dev ON notifications (device_id, posted_at);
+    CREATE INDEX IF NOT EXISTS u_dev ON usage (device_id, start_at);
+    CREATE INDEX IF NOT EXISTS s_dev ON sms (device_id, time);
+    CREATE INDEX IF NOT EXISTS c_dev ON calls (device_id, time);
+    CREATE INDEX IF NOT EXISTS l_dev ON locations (device_id, time);`);
+  // The old single "screen on?" flag becomes per-phone, under the first phone.
+  const old = db.prepare("SELECT value FROM meta WHERE key = 'screenDesired'").get();
+  if (old) { db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run('screenDesired:1', old.value); db.prepare("DELETE FROM meta WHERE key = 'screenDesired'").run(); }
+}
 
 const CALL_KINDS = ['incoming', 'outgoing', 'missed', 'rejected', 'blocked'];
 const CHAT = "CASE WHEN instr(title, ': ') > 1 THEN substr(title, 1, instr(title, ': ') - 1) ELSE title END";
@@ -64,6 +94,7 @@ function createApp({ db, shots, env, lanAddresses }) {
   const SESSION_MS = 7 * 86400000;
 
   db.exec(SCHEMA);
+  migrate(db);
   const sql = {};
   const q = (s) => (sql[s] ||= db.prepare(s));
   const metaGet = (k) => { const r = q('SELECT value FROM meta WHERE key = ?').get(k); return r ? r.value : null; };
@@ -101,92 +132,106 @@ function createApp({ db, shots, env, lanAddresses }) {
     return host === 'localhost' || (net.isIP(host) > 0 && isPrivateIp(host));
   }
 
-  // ---------- live state ----------
-  // Kept in the database, so a code still works if the server restarts in between.
+  // ---------- live state (one set per paired phone) ----------
+  // One pairing code is pending at a time; it names the next phone to join. Kept in the database,
+  // so a code still works if the server restarts in between.
   const getPairing = () => { const r = q("SELECT value FROM meta WHERE key = 'pairing'").get(); return r ? JSON.parse(r.value) : null; };
   const setPairing = (p) => (p ? q("INSERT OR REPLACE INTO meta VALUES ('pairing', ?)").run(JSON.stringify(p)) : q("DELETE FROM meta WHERE key = 'pairing'").run());
-  let version = Date.now();                 // bumped whenever the phone has something new to do
-  // desired: whether the parent wants screen viewing available ('off' | 'on').
-  // phoneReady: whether the phone is currently holding Android's screen permission.
-  // Once the child taps Allow once, the phone keeps that permission until it restarts,
-  // so the parent can view or screenshot any time without asking again.
-  let screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
-  let touched = false;                      // a parent has enabled or disabled it in this server run
-  let phoneReady = false;
-  let phoneSilent = false;                  // the phone can capture with no tap (one-time ADB grant in place)
-  let locateWanted = false;                 // the parent asked for a fresh location fix now
-  let shot = null;                          // pending screenshot id
-  let frame = null, frameSeq = 0;
-  // Restore whether the parent had screen viewing on, so it survives a server restart.
-  if (metaGet('screenDesired') === 'on') { screen.desired = 'on'; screen.id = token(); touched = true; }
-  const phoneWaiters = new Set();
-  const frameWaiters = new Set();
-  const viewers = new Set();                // SSE responses
+  const viewers = new Set();                // SSE responses (shared across all phones)
 
-  const device = () => q('SELECT * FROM device').get();
+  // Per-phone runtime state, keyed by device id. screen.desired is also saved per phone in meta,
+  // so it survives a server restart. Once the child taps Allow once, the phone keeps Android's
+  // screen permission until it restarts, so the parent can view or screenshot without asking again.
+  const lives = new Map();
+  function newLive(id) {
+    const L = {
+      id, version: Date.now(), lastStatus: '',
+      screen: { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 },
+      touched: false, phoneReady: false, phoneSilent: false, locateWanted: false,
+      shot: null, frame: null, frameSeq: 0,
+      phoneWaiters: new Set(), frameWaiters: new Set(),
+    };
+    if (metaGet('screenDesired:' + id) === 'on') { L.screen.desired = 'on'; L.screen.id = token(); L.touched = true; }
+    return L;
+  }
+  const live = (id) => { let L = lives.get(id); if (!L) { L = newLive(id); lives.set(id, L); } return L; };
+
+  const deviceRow = (id) => q('SELECT * FROM device WHERE id = ?').get(id);
+  const allDevices = () => q('SELECT * FROM device ORDER BY id').all();
   const isOnline = (d) => !!d && Date.now() - d.last_seen < OFFLINE_MS;
-  function publicStatus() {
-    const d = device();
+
+  function deviceStatus(d) {
+    const L = live(d.id);
     return {
-      paired: !!d,
-      online: isOnline(d),
-      model: d?.model, lastSeen: d?.last_seen, pairedAt: d?.paired_at,
-      phone: d ? JSON.parse(d.status || '{}') : {},
-      screen: { desired: screen.desired, ready: phoneReady && isOnline(d), silent: phoneSilent, watching: screen.watching, reason: screen.reason, startedAt: screen.startedAt, shotPending: !!shot },
-      retentionDays: RETENTION_DAYS,
+      id: d.id, name: d.name || null, model: d.model,
+      online: isOnline(d), lastSeen: d.last_seen, pairedAt: d.paired_at,
+      phone: JSON.parse(d.status || '{}'),
+      screen: { desired: L.screen.desired, ready: L.phoneReady && isOnline(d), silent: L.phoneSilent, watching: L.screen.watching, reason: L.screen.reason, startedAt: L.screen.startedAt, shotPending: !!L.shot },
     };
   }
+  const devicesPayload = () => ({ devices: allDevices().map(deviceStatus), retentionDays: RETENTION_DAYS });
+
   function send(event, data) { for (const r of viewers) r.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); }
-  let lastStatus = '';
-  function pushStatus() {
-    const s = publicStatus(), key = JSON.stringify({ ...s, lastSeen: 0 });
-    if (key !== lastStatus) { lastStatus = key; send('status', s); }
+  function pushStatus(id) {
+    const d = deviceRow(id); if (!d) return;
+    const L = live(id), s = deviceStatus(d), key = JSON.stringify({ ...s, lastSeen: 0 });
+    if (key !== L.lastStatus) { L.lastStatus = key; send('status', s); }
   }
-  function changed() {
-    version = Math.max(version + 1, Date.now());
-    for (const w of [...phoneWaiters]) w();
-    pushStatus();
+  function changed(id) {
+    const L = live(id);
+    L.version = Math.max(L.version + 1, Date.now());
+    for (const w of [...L.phoneWaiters]) w();
+    pushStatus(id);
   }
-  const wakeFrames = () => { for (const w of [...frameWaiters]) w(); };
-  // The parent turns screen viewing on or off. 'on' keeps the permission alive on the phone.
-  function setDesired(desired, reason) {
-    screen = { desired, watching: false, reason, id: desired === 'on' ? token() : null, startedAt: 0, lastView: 0 };
-    touched = true;
-    metaSet('screenDesired', desired);
-    shot = null; frame = null;
-    wakeFrames();
-    changed();
+  const wakeFrames = (L) => { for (const w of [...L.frameWaiters]) w(); };
+  // The parent turns screen viewing on or off for one phone. 'on' keeps the permission alive on it.
+  function setDesired(id, desired, reason) {
+    const L = live(id);
+    L.screen = { desired, watching: false, reason, id: desired === 'on' ? token() : null, startedAt: 0, lastView: 0 };
+    L.touched = true;
+    metaSet('screenDesired:' + id, desired);
+    L.shot = null; L.frame = null;
+    wakeFrames(L);
+    changed(id);
   }
-  function resetScreen() {
-    screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
-    shot = null; frame = null; phoneReady = false;
-    metaSet('screenDesired', 'off');
-    wakeFrames();
-    changed();
+  function resetScreen(id) {
+    const L = live(id);
+    L.screen = { desired: 'off', watching: false, reason: null, id: null, startedAt: 0, lastView: 0 };
+    L.shot = null; L.frame = null; L.phoneReady = false;
+    metaSet('screenDesired:' + id, 'off');
+    wakeFrames(L);
+    changed(id);
   }
   // Called from each poll with what the phone reports. Reconciles after a server restart:
   // if the phone still holds the permission but this fresh server doesn't know, adopt it.
-  function setPhoneReady(ready) {
-    if (!touched && ready && screen.desired === 'off') {
-      screen = { desired: 'on', watching: false, reason: null, id: token(), startedAt: 0, lastView: 0 };
-      touched = true;
-      metaSet('screenDesired', 'on');
+  function setPhoneReady(id, ready) {
+    const L = live(id);
+    if (!L.touched && ready && L.screen.desired === 'off') {
+      L.screen = { desired: 'on', watching: false, reason: null, id: token(), startedAt: 0, lastView: 0 };
+      L.touched = true;
+      metaSet('screenDesired:' + id, 'on');
     }
-    if (ready === phoneReady) return pushStatus();
-    phoneReady = ready;
-    if (!ready) { screen.watching = false; frame = null; wakeFrames(); }
-    changed();
+    if (ready === L.phoneReady) return pushStatus(id);
+    L.phoneReady = ready;
+    if (!ready) { L.screen.watching = false; L.frame = null; wakeFrames(L); }
+    changed(id);
   }
-  const phoneState = () => ({
-    v: version,
-    screen: { want: screen.desired, stream: screen.desired === 'on' && screen.watching && phoneReady, id: screen.id },
-    shot: screen.desired === 'on' && phoneReady ? shot : null,
-    locate: locateWanted,
-  });
+  const phoneState = (id) => {
+    const L = live(id);
+    return {
+      v: L.version,
+      screen: { want: L.screen.desired, stream: L.screen.desired === 'on' && L.screen.watching && L.phoneReady, id: L.screen.id },
+      shot: L.screen.desired === 'on' && L.phoneReady ? L.shot : null,
+      locate: L.locateWanted,
+    };
+  };
 
   setInterval(() => {
-    if (screen.desired === 'on' && screen.watching && Date.now() - screen.lastView > NOVIEW_MS) { screen.watching = false; changed(); }
-    pushStatus();
+    for (const d of allDevices()) {
+      const L = live(d.id);
+      if (L.screen.desired === 'on' && L.screen.watching && Date.now() - L.screen.lastView > NOVIEW_MS) { L.screen.watching = false; changed(d.id); }
+      pushStatus(d.id);
+    }
   }, 2000);
   setInterval(() => { for (const r of viewers) r.write(': keepalive\n\n'); }, 25000);
 
@@ -259,11 +304,11 @@ function createApp({ db, shots, env, lanAddresses }) {
   }
   function requireDevice(req) {
     const m = /^Bearer ([\w-]{20,})$/.exec(req.headers.authorization || '');
-    const d = device();
-    if (!m || !d || !safeEq(sha(m[1]), d.token_hash)) throw new HttpError(401, 'Not paired');
-    return d;
+    if (m) for (const d of allDevices()) if (safeEq(sha(m[1]), d.token_hash)) return d;
+    throw new HttpError(401, 'Not paired');
   }
-  const seen = () => q('UPDATE device SET last_seen = ?').run(Date.now());
+  const seen = (id) => q('UPDATE device SET last_seen = ? WHERE id = ?').run(Date.now(), id);
+  const did = (id, rawId) => id + ':' + rawId;   // phone-supplied ids are namespaced per phone
 
   // ---------- phone API ----------
   const phoneApi = {
@@ -275,19 +320,22 @@ function createApp({ db, shots, env, lanAddresses }) {
         throw new HttpError(403, 'That code is wrong or has expired.');
       setPairing(null);
       const t = token(), now = Date.now();
-      resetScreen();
-      q('INSERT OR REPLACE INTO device VALUES (1, ?, ?, ?, ?, ?)').run(sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
-      changed();
-      send('paired', {});
+      q('INSERT INTO device (name, token_hash, model, paired_at, last_seen, status) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(pairing.name || null, sha(t), str(b.model, 80) || 'Android phone', now, now, '{}');
+      const id = q('SELECT id FROM device WHERE token_hash = ?').get(sha(t)).id;
+      live(id);
+      changed(id);
+      send('devices', devicesPayload());
       reply(res, 200, { token: t });
     },
 
     // The phone keeps one of these open; it is answered as soon as something changes.
     async 'POST /device/poll'(req, res) {
-      requireDevice(req);
+      const d = requireDevice(req);
+      const L = live(d.id);
       const b = await json(req);
       const s = b.status && typeof b.status === 'object' ? b.status : {};
-      q('UPDATE device SET last_seen = ?, status = ?').run(Date.now(), JSON.stringify({
+      q('UPDATE device SET last_seen = ?, status = ? WHERE id = ?').run(Date.now(), JSON.stringify({
         battery: Number.isInteger(s.battery) ? Math.max(0, Math.min(100, s.battery)) : null,
         charging: !!s.charging, screenOn: !!s.screenOn,
         notificationAccess: !!s.notificationAccess, usageAccess: !!s.usageAccess,
@@ -296,18 +344,18 @@ function createApp({ db, shots, env, lanAddresses }) {
         ...('smsAccess' in s ? { smsAccess: !!s.smsAccess, callAccess: !!s.callAccess } : {}),
         ...('sharingReady' in s ? { sharingReady: !!s.sharingReady } : {}),
         ...('silentReady' in s ? { silentReady: !!s.silentReady } : {}),
-      }));
-      if ('silentReady' in s) phoneSilent = !!s.silentReady;
-      if ('sharingReady' in s) setPhoneReady(!!s.sharingReady); else pushStatus();
-      if (b.v !== version) return reply(res, 200, phoneState());
-      const done = () => { clearTimeout(timer); phoneWaiters.delete(done); reply(res, 200, phoneState()); };
+      }), d.id);
+      if ('silentReady' in s) L.phoneSilent = !!s.silentReady;
+      if ('sharingReady' in s) setPhoneReady(d.id, !!s.sharingReady); else pushStatus(d.id);
+      if (b.v !== L.version) return reply(res, 200, phoneState(d.id));
+      const done = () => { clearTimeout(timer); L.phoneWaiters.delete(done); reply(res, 200, phoneState(d.id)); };
       const timer = setTimeout(done, POLL_MS);
-      phoneWaiters.add(done);
-      res.on('close', () => { clearTimeout(timer); phoneWaiters.delete(done); });
+      L.phoneWaiters.add(done);
+      res.on('close', () => { clearTimeout(timer); L.phoneWaiters.delete(done); });
     },
 
     async 'POST /device/events'(req, res) {
-      requireDevice(req);
+      const d = requireDevice(req);
       const b = await json(req, 2 * 1024 * 1024);
       const ns = Array.isArray(b.notifications) ? b.notifications.slice(0, 500) : [];
       const us = Array.isArray(b.usage) ? b.usage.slice(0, 500) : [];
@@ -317,82 +365,92 @@ function createApp({ db, shots, env, lanAddresses }) {
       const added = [];
       db.transaction(() => {
         for (const n of ns) {
-          const row = [str(n.id, 64), str(n.pkg, 200), str(n.app, 100), str(n.title, 500), str(n.text, 4000), n.messaging ? 1 : 0, time(n.time)];
-          if (!row[0] || !row[1]) continue;
-          if (q('INSERT OR IGNORE INTO notifications VALUES (?, ?, ?, ?, ?, ?, ?)').run(...row).changes)
-            added.push({ id: row[0], pkg: row[1], app: row[2], title: row[3], text: row[4], messaging: row[5], time: row[6] });
+          const raw = str(n.id, 64), pkg = str(n.pkg, 200);
+          if (!raw || !pkg) continue;
+          const row = [did(d.id, raw), d.id, pkg, str(n.app, 100), str(n.title, 500), str(n.text, 4000), n.messaging ? 1 : 0, time(n.time)];
+          if (q('INSERT OR IGNORE INTO notifications (id, device_id, pkg, app, title, text, messaging, posted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(...row).changes)
+            added.push({ id: row[0], pkg, app: row[3], title: row[4], text: row[5], messaging: row[6], time: row[7] });
         }
         for (const m of ms) {
-          if (str(m.id, 64)) q('INSERT OR IGNORE INTO sms VALUES (?, ?, ?, ?, ?, ?)').run(str(m.id, 64), str(m.number, 100), str(m.name, 200), str(m.text, 4000), m.sent ? 1 : 0, time(m.time));
+          if (str(m.id, 64)) q('INSERT OR IGNORE INTO sms (id, device_id, number, name, text, sent, time) VALUES (?, ?, ?, ?, ?, ?, ?)').run(did(d.id, str(m.id, 64)), d.id, str(m.number, 100), str(m.name, 200), str(m.text, 4000), m.sent ? 1 : 0, time(m.time));
         }
         for (const c of cs) {
-          if (str(c.id, 64)) q('INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?, ?, ?)').run(str(c.id, 64), str(c.number, 100), str(c.name, 200),
+          if (str(c.id, 64)) q('INSERT OR IGNORE INTO calls (id, device_id, number, name, kind, seconds, time) VALUES (?, ?, ?, ?, ?, ?, ?)').run(did(d.id, str(c.id, 64)), d.id, str(c.number, 100), str(c.name, 200),
             CALL_KINDS.includes(c.kind) ? c.kind : 'missed', Math.min(time(c.seconds || 0), 604800), time(c.time));
         }
         for (const l of locs) {
           const lat = Number(l.lat), lng = Number(l.lng);
           if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
-          q('INSERT OR IGNORE INTO locations VALUES (?, ?, ?, ?, ?)').run(str(l.id, 64) || (time(l.time) + ':' + lat.toFixed(5)), lat, lng, Math.max(0, Number(l.accuracy) || 0), time(l.time));
+          q('INSERT OR IGNORE INTO locations (id, device_id, lat, lng, accuracy, time) VALUES (?, ?, ?, ?, ?, ?)').run(did(d.id, str(l.id, 64) || (time(l.time) + ':' + lat.toFixed(5))), d.id, lat, lng, Math.max(0, Number(l.accuracy) || 0), time(l.time));
         }
         for (const u of us) {
           const start = time(u.start), end = time(u.end), pkg = str(u.pkg, 200);
           if (!pkg || end <= start) continue;
-          q(`INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?)
+          q(`INSERT INTO usage (id, device_id, pkg, app, messaging, start_at, end_at) VALUES (?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET end_at = max(end_at, excluded.end_at)`)
-            .run(pkg + ':' + start, pkg, str(u.app, 100), u.messaging ? 1 : 0, start, end);
+            .run(did(d.id, pkg + ':' + start), d.id, pkg, str(u.app, 100), u.messaging ? 1 : 0, start, end);
         }
       });
-      seen();
-      if (added.length) send('notifications', added.slice(-50));
-      if (us.length) send('usage', {});
-      if (ms.length) send('sms', {});
-      if (cs.length) send('calls', {});
-      if (locs.length) { locateWanted = false; send('location', {}); changed(); }
+      seen(d.id);
+      if (added.length) send('notifications', { deviceId: d.id, items: added.slice(-50) });
+      if (us.length) send('usage', { deviceId: d.id });
+      if (ms.length) send('sms', { deviceId: d.id });
+      if (cs.length) send('calls', { deviceId: d.id });
+      if (locs.length) { live(d.id).locateWanted = false; send('location', { deviceId: d.id }); changed(d.id); }
       reply(res, 200, { ok: true });
     },
 
     async 'POST /device/screen'(req, res) {
-      requireDevice(req);
+      const d = requireDevice(req);
       const b = await json(req);
-      seen();
+      seen(d.id);
       // The child declined the one-time Android dialog, or stopped sharing from the phone.
-      if (b.event === 'declined') setDesired('off', 'declined');
-      else if (b.event === 'stopped' || b.event === 'ended') setDesired('off', 'stopped');
-      reply(res, 200, phoneState());
+      if (b.event === 'declined') setDesired(d.id, 'off', 'declined');
+      else if (b.event === 'stopped' || b.event === 'ended') setDesired(d.id, 'off', 'stopped');
+      reply(res, 200, phoneState(d.id));
     },
 
     async 'POST /device/frame'(req, res, url) {
-      requireDevice(req);
-      if (screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
+      const d = requireDevice(req);
+      const L = live(d.id);
+      if (L.screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
       const b = await jpeg(req, 2 * 1024 * 1024);
-      if (screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
-      frame = b; frameSeq++;
-      seen();
-      for (const w of [...frameWaiters]) w();
+      if (L.screen.desired !== 'on') throw new HttpError(409, 'Sharing is over');
+      L.frame = b; L.frameSeq++;
+      seen(d.id);
+      for (const w of [...L.frameWaiters]) w();
       reply(res, 200, { ok: true });
     },
 
     async 'POST /device/shot'(req, res, url) {
-      requireDevice(req);
+      const d = requireDevice(req);
+      const L = live(d.id);
       const id = url.searchParams.get('id');
-      if (screen.desired !== 'on' || !shot || id !== shot) throw new HttpError(409, 'No screenshot was requested');
+      if (L.screen.desired !== 'on' || !L.shot || id !== L.shot) throw new HttpError(409, 'No screenshot was requested');
       const b = await jpeg(req, 15 * 1024 * 1024);
-      if (id !== shot) throw new HttpError(409, 'No screenshot was requested');
+      if (id !== L.shot) throw new HttpError(409, 'No screenshot was requested');
       shots.save(id, b);
-      q('INSERT INTO screenshots VALUES (?, ?)').run(id, Date.now());
-      shot = null;
-      changed();
-      send('screenshot', { id });
+      q('INSERT INTO screenshots (id, device_id, taken_at) VALUES (?, ?, ?)').run(id, d.id, Date.now());
+      L.shot = null;
+      changed(d.id);
+      send('screenshot', { deviceId: d.id, id });
       reply(res, 200, { ok: true });
     },
   };
 
   // ---------- dashboard API ----------
   const range = (url) => [time(url.searchParams.get('from') || 0), time(url.searchParams.get('to') || Date.now() + 86400000)];
+  // Which phone the dashboard is asking about. Defaults to the first one paired.
+  function pick(url) {
+    const id = Number(url.searchParams.get('device')) || 0;
+    const d = id ? deviceRow(id) : allDevices()[0];
+    if (!d) throw new HttpError(409, 'No phone is paired yet.');
+    return d;
+  }
   // Newest first, by date and search words, 50 at a time. Table and column names come only from the two calls below.
   function logRows(res, url, table, columns) {
-    const p = url.searchParams, [from, to] = range(url);
-    const where = ['time >= ?', 'time < ?'], args = [from, to];
+    const d = pick(url), p = url.searchParams, [from, to] = range(url);
+    const where = ['device_id = ?', 'time >= ?', 'time < ?'], args = [d.id, from, to];
     for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
       where.push('(' + columns.map((c) => `instr(lower(${c}), lower(?))`).join(' OR ') + ')');
       args.push(...columns.map(() => word));
@@ -448,25 +506,41 @@ function createApp({ db, shots, env, lanAddresses }) {
       res.session = cookie(req);
       viewers.add(res);
       res.on('close', () => viewers.delete(res));
-      res.write(`event: status\ndata: ${JSON.stringify(publicStatus())}\n\n`);
+      res.write(`event: devices\ndata: ${JSON.stringify(devicesPayload())}\n\n`);
     },
+    // List every paired phone with its live status.
+    async 'GET /api/devices'(req, res) { reply(res, 200, devicesPayload()); },
+    // Make a pairing code for the next phone to join. An optional name labels it in the dashboard.
     async 'POST /api/pair-code'(req, res) {
-      const pairing = { code: code(8), expires: Date.now() + 10 * 60000 };
+      const b = await json(req).catch(() => ({}));
+      const pairing = { code: code(8), name: str(b.name, 40).trim() || null, expires: Date.now() + 10 * 60000 };
       setPairing(pairing);
       reply(res, 200, { ...pairing, lan: lanAddresses() });
     },
-    async 'DELETE /api/device'(req, res) {
-      resetScreen();
-      for (const s of q('SELECT id FROM screenshots').all()) removeShot(s.id);
-      for (const t of ['device', 'notifications', 'usage', 'sms', 'calls', 'locations']) db.exec('DELETE FROM ' + t);
-      setPairing(null);
-      changed();
+    async 'POST /api/device/name'(req, res) {
+      const b = await json(req);
+      const d = deviceRow(Number(b.id) || 0);
+      if (!d) throw new HttpError(404, 'No such phone.');
+      q('UPDATE device SET name = ? WHERE id = ?').run(str(b.name, 40).trim() || null, d.id);
+      send('devices', devicesPayload());
+      reply(res, 200, { ok: true });
+    },
+    // Remove one phone and permanently delete everything it sent.
+    async 'DELETE /api/device'(req, res, url) {
+      const d = pick(url);
+      resetScreen(d.id);
+      for (const s of q('SELECT id FROM screenshots WHERE device_id = ?').all(d.id)) removeShot(s.id);
+      for (const t of ['notifications', 'usage', 'sms', 'calls', 'locations']) q(`DELETE FROM ${t} WHERE device_id = ?`).run(d.id);
+      q('DELETE FROM device WHERE id = ?').run(d.id);
+      q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
+      lives.delete(d.id);
+      send('devices', devicesPayload());
       reply(res, 200, { ok: true });
     },
 
     async 'GET /api/notifications'(req, res, url) {
-      const p = url.searchParams, [from, to] = range(url);
-      const where = ['posted_at >= ?', 'posted_at < ?'], args = [from, to];
+      const d = pick(url), p = url.searchParams, [from, to] = range(url);
+      const where = ['device_id = ?', 'posted_at >= ?', 'posted_at < ?'], args = [d.id, from, to];
       for (const word of (p.get('q') || '').trim().slice(0, 200).split(/\s+/).filter(Boolean)) {
         where.push('(instr(lower(title), lower(?)) OR instr(lower(text), lower(?)) OR instr(lower(app), lower(?)))');
         args.push(word, word, word);
@@ -484,17 +558,17 @@ function createApp({ db, shots, env, lanAddresses }) {
 
     // One entry per app for the period: time in the foreground, opens, notifications, and the raw marks for the day strip.
     async 'GET /api/activity'(req, res, url) {
-      const [from, to] = range(url);
+      const d = pick(url), [from, to] = range(url);
       const apps = new Map();
       const get = (r) => {
         if (!apps.has(r.pkg)) apps.set(r.pkg, { pkg: r.pkg, app: r.app, messaging: r.messaging, ms: 0, sessions: [], notes: [] });
         return apps.get(r.pkg);
       };
-      for (const r of q('SELECT * FROM usage WHERE end_at > ? AND start_at < ? ORDER BY start_at').all(from, to)) {
+      for (const r of q('SELECT * FROM usage WHERE device_id = ? AND end_at > ? AND start_at < ? ORDER BY start_at').all(d.id, from, to)) {
         const a = get(r), s = Math.max(r.start_at, from), e = Math.min(r.end_at, to);
         a.ms += e - s; a.sessions.push([s, e]);
       }
-      for (const r of q('SELECT pkg, app, messaging, posted_at FROM notifications WHERE posted_at >= ? AND posted_at < ? ORDER BY posted_at').all(from, to))
+      for (const r of q('SELECT pkg, app, messaging, posted_at FROM notifications WHERE device_id = ? AND posted_at >= ? AND posted_at < ? ORDER BY posted_at').all(d.id, from, to))
         get(r).notes.push(r.posted_at);
       reply(res, 200, { apps: [...apps.values()].sort((a, b) => b.ms - a.ms || b.notes.length - a.notes.length) });
     },
@@ -502,75 +576,82 @@ function createApp({ db, shots, env, lanAddresses }) {
     async 'GET /api/calls'(req, res, url) { logRows(res, url, 'calls', ['number', 'name', 'kind']); },
 
     // Messages from chat notifications, grouped by contact or group. Group titles arrive as "Group: Sender".
-    async 'GET /api/chats'(req, res) {
+    async 'GET /api/chats'(req, res, url) {
+      const d = pick(url);
       reply(res, 200, { chats: q(`SELECT n.pkg, n.app, c.chat, c.count, n.title, n.text, n.posted_at AS time FROM
         (SELECT pkg, ${CHAT} AS chat, count(*) AS count, max(posted_at) AS latest FROM notifications
-          WHERE messaging = 1 AND title <> '' GROUP BY 1, 2) c
-        JOIN notifications n ON n.id = (SELECT id FROM notifications WHERE messaging = 1 AND pkg = c.pkg AND posted_at = c.latest AND ${CHAT} = c.chat LIMIT 1)
-        ORDER BY c.latest DESC LIMIT 200`).all() });
+          WHERE messaging = 1 AND title <> '' AND device_id = ? GROUP BY 1, 2) c
+        JOIN notifications n ON n.id = (SELECT id FROM notifications WHERE messaging = 1 AND device_id = ? AND pkg = c.pkg AND posted_at = c.latest AND ${CHAT} = c.chat LIMIT 1)
+        ORDER BY c.latest DESC LIMIT 200`).all(d.id, d.id) });
     },
     async 'GET /api/chat'(req, res, url) {
-      const p = url.searchParams, args = [p.get('pkg') || '', p.get('chat') || ''];
+      const d = pick(url), p = url.searchParams, args = [d.id, p.get('pkg') || '', p.get('chat') || ''];
       const cur = /^(\d+)_(.+)$/.exec(p.get('before') || '');
       if (cur) args.push(+cur[1], +cur[1], cur[2]);
       const rows = q(`SELECT id, title, text, posted_at AS time FROM notifications
-        WHERE messaging = 1 AND pkg = ? AND ${CHAT} = ? ${cur ? 'AND (posted_at < ? OR (posted_at = ? AND id < ?))' : ''}
+        WHERE messaging = 1 AND device_id = ? AND pkg = ? AND ${CHAT} = ? ${cur ? 'AND (posted_at < ? OR (posted_at = ? AND id < ?))' : ''}
         ORDER BY posted_at DESC, id DESC LIMIT 51`).all(...args);
       const more = rows.length > 50;
       if (more) rows.pop();
       reply(res, 200, { items: rows.reverse(), older: more ? rows[0].time + '_' + rows[0].id : null });
     },
-    async 'GET /api/apps'(req, res) {
-      reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications GROUP BY pkg ORDER BY app COLLATE NOCASE').all() });
+    async 'GET /api/apps'(req, res, url) {
+      const d = pick(url);
+      reply(res, 200, { apps: q('SELECT pkg, max(app) AS app FROM notifications WHERE device_id = ? GROUP BY pkg ORDER BY app COLLATE NOCASE').all(d.id) });
     },
 
     async 'GET /api/locations'(req, res, url) {
-      const [from, to] = range(url);
-      reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, time FROM locations WHERE time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(from, to) });
+      const d = pick(url), [from, to] = range(url);
+      reply(res, 200, { items: q('SELECT id, lat, lng, accuracy, time FROM locations WHERE device_id = ? AND time >= ? AND time < ? ORDER BY time DESC LIMIT 500').all(d.id, from, to) });
     },
-    async 'POST /api/locate'(req, res) {
-      if (!isOnline(device())) throw new HttpError(409, 'The phone is offline, so it cannot be located right now.');
-      if (!locateWanted) { locateWanted = true; changed(); }
+    async 'POST /api/locate'(req, res, url) {
+      const d = pick(url), L = live(d.id);
+      if (!isOnline(deviceRow(d.id))) throw new HttpError(409, 'The phone is offline, so it cannot be located right now.');
+      if (!L.locateWanted) { L.locateWanted = true; changed(d.id); }
       reply(res, 200, { ok: true });
     },
 
     // Turn screen viewing on. The phone shows the one-time Allow dialog the first time (and after it restarts).
-    async 'POST /api/screen/enable'(req, res) {
-      if (screen.desired !== 'on') setDesired('on', null);
-      reply(res, 200, publicStatus());
+    async 'POST /api/screen/enable'(req, res, url) {
+      const d = pick(url);
+      if (live(d.id).screen.desired !== 'on') setDesired(d.id, 'on', null);
+      reply(res, 200, deviceStatus(deviceRow(d.id)));
     },
-    async 'POST /api/screen/disable'(req, res) { setDesired('off', 'disabled'); reply(res, 200, publicStatus()); },
+    async 'POST /api/screen/disable'(req, res, url) { const d = pick(url); setDesired(d.id, 'off', 'disabled'); reply(res, 200, deviceStatus(deviceRow(d.id))); },
     // Start and stop the live stream. The phone keeps the permission either way.
-    async 'POST /api/screen/watch'(req, res) {
-      if (screen.desired !== 'on' || !phoneReady) throw new HttpError(409, 'Screen viewing is not set up on the phone yet.');
-      screen.watching = true; screen.lastView = Date.now();
-      if (!screen.startedAt) screen.startedAt = Date.now();
-      changed();
-      reply(res, 200, publicStatus());
+    async 'POST /api/screen/watch'(req, res, url) {
+      const d = pick(url), L = live(d.id);
+      if (L.screen.desired !== 'on' || !L.phoneReady) throw new HttpError(409, 'Screen viewing is not set up on the phone yet.');
+      L.screen.watching = true; L.screen.lastView = Date.now();
+      if (!L.screen.startedAt) L.screen.startedAt = Date.now();
+      changed(d.id);
+      reply(res, 200, deviceStatus(deviceRow(d.id)));
     },
-    async 'POST /api/screen/unwatch'(req, res) { if (screen.watching) { screen.watching = false; changed(); } reply(res, 200, { ok: true }); },
-    async 'POST /api/screen/shot'(req, res) {
-      if (screen.desired !== 'on' || !phoneReady) throw new HttpError(409, 'Turn on screen viewing first.');
-      if (!shot) { shot = crypto.randomUUID(); changed(); }
-      reply(res, 200, { id: shot });
+    async 'POST /api/screen/unwatch'(req, res, url) { const L = live(pick(url).id); if (L.screen.watching) { L.screen.watching = false; changed(L.id); } reply(res, 200, { ok: true }); },
+    async 'POST /api/screen/shot'(req, res, url) {
+      const d = pick(url), L = live(d.id);
+      if (L.screen.desired !== 'on' || !L.phoneReady) throw new HttpError(409, 'Turn on screen viewing first.');
+      if (!L.shot) { L.shot = crypto.randomUUID(); changed(d.id); }
+      reply(res, 200, { id: L.shot });
     },
     async 'GET /api/screen/frame'(req, res, url) {
-      if (screen.desired !== 'on') throw new HttpError(409, 'Not sharing');
-      screen.watching = true; screen.lastView = Date.now();
+      const d = pick(url), L = live(d.id);
+      if (L.screen.desired !== 'on') throw new HttpError(409, 'Not sharing');
+      L.screen.watching = true; L.screen.lastView = Date.now();
       const after = Number(url.searchParams.get('after') || 0);
       const give = () => {
-        if (screen.desired !== 'on') return reply(res, 409, { error: 'Not sharing' });
-        reply(res, 200, frame, { 'Content-Type': 'image/jpeg', 'X-Frame-Seq': String(frameSeq) });
+        if (L.screen.desired !== 'on') return reply(res, 409, { error: 'Not sharing' });
+        reply(res, 200, L.frame, { 'Content-Type': 'image/jpeg', 'X-Frame-Seq': String(L.frameSeq) });
       };
-      if (frame && frameSeq !== after) return give();
-      const done = () => { clearTimeout(timer); frameWaiters.delete(done); give(); };
-      const timer = setTimeout(() => { frameWaiters.delete(done); reply(res, 204); }, 20000);
-      frameWaiters.add(done);
-      res.on('close', () => { clearTimeout(timer); frameWaiters.delete(done); });
+      if (L.frame && L.frameSeq !== after) return give();
+      const done = () => { clearTimeout(timer); L.frameWaiters.delete(done); give(); };
+      const timer = setTimeout(() => { L.frameWaiters.delete(done); reply(res, 204); }, 20000);
+      L.frameWaiters.add(done);
+      res.on('close', () => { clearTimeout(timer); L.frameWaiters.delete(done); });
     },
     async 'GET /api/screenshots'(req, res, url) {
-      const [from, to] = range(url);
-      reply(res, 200, { items: q('SELECT id, taken_at AS time FROM screenshots WHERE taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT 200').all(from, to) });
+      const d = pick(url), [from, to] = range(url);
+      reply(res, 200, { items: q('SELECT id, taken_at AS time FROM screenshots WHERE device_id = ? AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT 200').all(d.id, from, to) });
     },
   };
 

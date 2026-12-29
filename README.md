@@ -21,11 +21,15 @@ There are two parts: the **Android app** on the child's phone, and the **server 
 
 **Screen state machine.** The server tracks three things: `desired` (does the parent want screen viewing available, on/off), `phoneReady` (does the phone currently hold Android's screen-capture permission), and `phoneSilent` (can the phone capture with no tap, because the one-time ADB grant is in place). The desired state is saved in a `meta` table so it survives a server restart, and the phone and server reconcile on reconnect.
 
-**Storage and retention.** SQLite tables: `parent`, `sessions`, `device`, `notifications`, `usage`, `sms`, `calls`, `screenshots`, `locations`, `meta`. Passwords are hashed with scrypt; there is rate limiting on login. Records are deleted after 90 days (`RETENTION_DAYS`). Live screen frames are never written to disk — only screenshots the parent explicitly takes.
+**Storage and retention.** SQLite tables: `parent`, `sessions`, `device`, `notifications`, `usage`, `sms`, `calls`, `screenshots`, `locations`, `meta`. Each phone is a row in `device`, and every record carries the `device_id` it came from, so multiple phones stay separate; phone-supplied record ids are namespaced per phone so they never collide. An older single-phone database is migrated in place on startup (its one phone and all its history become phone #1). Passwords are hashed with scrypt; there is rate limiting on login. Records are deleted after 90 days (`RETENTION_DAYS`). Live screen frames are never written to disk — only screenshots the parent explicitly takes.
 
 **Surviving Render's wiped disk.** Render's free plan erases the disk on every restart, so `render/start.js` keeps an **encrypted** copy of the database (and screenshots) in a private **Vercel Blob** store: AES-256-GCM with `BACKUP_KEY`, written every 30 minutes and on normal shutdown, and restored on boot before the server starts.
 
 ---
+
+## More than one phone
+
+You can pair as many phones as you like to the same dashboard — each child on their own phone. Every phone installs the **same app** and pairs with its **own** pairing code (Phone setup → Add another phone). When more than one is paired, a **phone picker** appears at the top of the dashboard; pick a phone and every tab (notifications, chats, SMS, calls, activity, screen, location) shows only that phone. Each phone keeps its own data, status, and screen-viewing state, entirely separate from the others. You can give each phone a name, and remove any one phone (which deletes only that phone's history) without touching the rest.
 
 ## What you can see (dashboard tabs)
 
@@ -85,9 +89,11 @@ If Play Protect keeps blocking it on your device, consider a purpose-built, tran
 
 ## 5. Pair and switch on access
 
-1. In the dashboard, open **Phone setup** and get a pairing code.
+1. In the dashboard, open **Phone setup**, optionally name the phone, and get a pairing code.
 2. In the app, enter the address and the code.
 3. Turn on the items the app lists. If Android says a setting is restricted, tap **Open App info** > ⋮ > **Allow restricted settings**, and try again.
+
+To add another child's phone, repeat these steps on that phone with a **new** pairing code (Phone setup → Add another phone). See "More than one phone" above.
 
 ---
 
