@@ -4,7 +4,7 @@ A parental-monitoring tool for a young child's Android phone, with a private web
 
 **It is meant to be used openly.** The app on the phone shows a normal icon, keeps a standing notice that it is running, and has a screen that says exactly what the parent can see. The notice reposts itself if it is swiped away, so monitoring is never silent. Use this on a phone you own and provide to your own child, with the child aware it is there. It is not built to spy on another adult, and it deliberately does not include hidden, disguised, or remote-control ("RAT") features.
 
-- App name on the phone: **Companion** (neutral name and icon), app version **2.0**, `applicationId app.familymonitor.child`.
+- App name on the phone: **Companion** (neutral name and icon), app version **2.1**, `applicationId app.familymonitor.child`.
 - Target device: Samsung Galaxy S24 / S25, Android 14 (minSdk/targetSdk 34). Works on other Android 14+ phones too.
 
 ---
