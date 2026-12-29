@@ -670,8 +670,8 @@ function phoneView(body) {
         h('.devlist', null, devices.map((d) => (editing === d.id ? editRow(d) : showRow(d))))) : null,
       // Add a phone. You can pair as many as you like — each gets its own code.
       h('.card', null, h('h2', null, devices.length ? 'Add another phone' : 'Connect a phone'),
-        h('ol', null, h('li', null, 'On the phone, open ', h('b', null, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. Follow the install guide, then open the app.'),
-          h('li', null, 'Enter this address: ', h('b', null, address())),
+        h('ol', null, h('li', null, 'On the phone, open ', h('a', { href: local ? '#' : address() + '/app', target: '_blank', style: 'font-weight:600' }, local ? 'the address in step 2, followed by /app' : address() + '/app'), ' in the browser. Follow the install guide, then open the app.'),
+          h('li', null, 'Enter this address: ', h('a', { href: address(), target: '_blank', style: 'font-weight:600' }, address())),
           h('li', null, 'Enter the pairing code below.')),
         h('.fields2', null,
           h('label.field', null, 'Phone name (optional)', nameInput),
