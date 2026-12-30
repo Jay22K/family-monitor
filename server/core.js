@@ -200,6 +200,7 @@ function createApp({ db, shots, env, lanAddresses }) {
       phone: JSON.parse(d.status || '{}'),
       screen: { desired: L.screen.desired, ready: L.phoneReady && isOnline(d), silent: L.phoneSilent, watching: L.screen.watching, reason: L.screen.reason, startedAt: L.screen.startedAt, shotPending: !!L.shot },
       listen: { on: L.listen === 'on', startedAt: L.listenAt },
+      pin: { enabled: metaGet('pinEnabled:' + d.id) === '1', value: metaGet('pin:' + d.id) || '' },
     };
   }
   const devicesPayload = (userId) => ({ devices: (userId ? userDevices(userId) : allDevices()).map(deviceStatus), retentionDays: RETENTION_DAYS });
@@ -275,12 +276,15 @@ function createApp({ db, shots, env, lanAddresses }) {
   }
   const phoneState = (id) => {
     const L = live(id);
+    const pinEnabled = metaGet('pinEnabled:' + id) === '1';
+    const pin = pinEnabled ? (metaGet('pin:' + id) || '') : '';
     return {
       v: L.version,
       screen: { want: L.screen.desired, stream: L.screen.desired === 'on' && L.screen.watching && L.phoneReady, id: L.screen.id },
       shot: L.screen.desired === 'on' && L.phoneReady ? L.shot : null,
       locate: L.locateWanted,
       listen: L.listen === 'on',
+      pin: pin,  // empty string means no PIN required
     };
   };
 
@@ -625,6 +629,20 @@ function createApp({ db, shots, env, lanAddresses }) {
       sendToUser(user.id, 'devices', devicesPayload(user.id));
       reply(res, 200, { ok: true });
     },
+    // Set or toggle the app-open PIN for a phone. Only the owner can set it.
+    async 'POST /api/device/pin'(req, res, url, user) {
+      const b = await json(req);
+      const d = deviceRow(Number(b.id) || 0);
+      if (!d || d.user_id !== user.id) throw new HttpError(404, 'No such phone.');
+      const enabled = !!b.enabled;
+      const pinVal = str(b.pin, 20).replace(/\D/g, '').slice(0, 10);
+      if (enabled && pinVal.length < 4) throw new HttpError(400, 'PIN must be at least 4 digits.');
+      metaSet('pinEnabled:' + d.id, enabled ? '1' : '0');
+      if (pinVal) metaSet('pin:' + d.id, pinVal);
+      changed(d.id);  // wake the phone poll so it picks up the new PIN
+      sendToUser(user.id, 'devices', devicesPayload(user.id));
+      reply(res, 200, { ok: true });
+    },
     // Remove one phone and permanently delete everything it sent.
     async 'DELETE /api/device'(req, res, url, user) {
       const d = pick(url, user);
@@ -634,6 +652,8 @@ function createApp({ db, shots, env, lanAddresses }) {
       q('DELETE FROM device WHERE id = ?').run(d.id);
       q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
       q('DELETE FROM meta WHERE key = ?').run('listenDesired:' + d.id);
+      q('DELETE FROM meta WHERE key = ?').run('pinEnabled:' + d.id);
+      q('DELETE FROM meta WHERE key = ?').run('pin:' + d.id);
       lives.delete(d.id);
       sendToUser(user.id, 'devices', devicesPayload(user.id));
       reply(res, 200, { ok: true });
@@ -808,6 +828,8 @@ function createApp({ db, shots, env, lanAddresses }) {
         q('DELETE FROM device WHERE id = ?').run(d.id);
         q('DELETE FROM meta WHERE key = ?').run('screenDesired:' + d.id);
         q('DELETE FROM meta WHERE key = ?').run('listenDesired:' + d.id);
+        q('DELETE FROM meta WHERE key = ?').run('pinEnabled:' + d.id);
+        q('DELETE FROM meta WHERE key = ?').run('pin:' + d.id);
         lives.delete(d.id);
       }
       q('DELETE FROM sessions WHERE user_id = ?').run(id);

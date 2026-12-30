@@ -369,6 +369,10 @@ public final class SyncService extends Service {
             handledShot = shot;
             ScreenService.takeShot(shot);
         }
+
+        // App-open PIN: synced from the server. Empty string means no PIN required.
+        String pin = state.optString("pin", "");
+        Store.get(this).setPin(pin);
     }
 
     private Notification requestNotice() {

@@ -639,21 +639,56 @@ function phoneView(body) {
     editing = 0; toast('Saved'); draw();
   });
 
-  // A paired phone at rest: avatar, name, number, status, and Edit / Remove.
-  const showRow = (d) => h('.devrow', null,
-    h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
-    h('.grow', null,
-      h('b', null, d.name || d.model),
-      d.number ? h('.small.soft', null, d.number) : null,
-      h('.small.soft', null, h('span.dot' + (d.online ? '.on' : ''), null),
-        (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · ${d.phone.battery}%` : '')),
-      d.name ? h('.small.faint', null, d.model) : null),
-    h('.row', null,
-      h('button.link', { onclick: () => startEdit(d) }, 'Edit'),
-      h('button.link.danger', { onclick: act(async () => {
-        if (!confirm(`Remove ${d.name || d.model} and permanently delete all its notifications, SMS, calls, activity and screenshots? This cannot be undone.`)) return;
-        await api('DELETE', '/api/device?device=' + d.id); toast('Phone removed and its history deleted');
-      }) }, 'Remove')));
+  // PIN lock state per device (kept in JS so the input isn't lost on redraws).
+  const pinState = {};
+  const getPin = (id) => { if (!pinState[id]) pinState[id] = { editing: false, val: '' }; return pinState[id]; };
+  const togglePin = act(async (d) => {
+    const on = !(d.pin && d.pin.enabled);
+    if (on) { const ps = getPin(d.id); ps.editing = true; ps.val = (d.pin && d.pin.value) || ''; draw(); return; }
+    await api('POST', '/api/device/pin', { id: d.id, enabled: false, pin: '' }); toast('App PIN removed');
+  });
+  const savePin = act(async (d) => {
+    const ps = getPin(d.id);
+    const val = ps.val.replace(/\D/g, '');
+    if (val.length < 4) { toast('PIN must be at least 4 digits'); return; }
+    await api('POST', '/api/device/pin', { id: d.id, enabled: true, pin: val });
+    ps.editing = false; toast('App PIN saved');
+  });
+  const cancelPin = (d) => { const ps = getPin(d.id); ps.editing = false; draw(); };
+
+  // A paired phone at rest: avatar, name, number, status, PIN, Edit / Remove.
+  const showRow = (d) => {
+    const ps = getPin(d.id);
+    const pinOn = d.pin && d.pin.enabled;
+    const pinRow = ps.editing
+      ? h('.pinrow', null,
+          h('input', { type: 'tel', maxLength: 10, placeholder: '4+ digit PIN', value: ps.val,
+            'data-k': 'pin' + d.id,
+            oninput: (e) => { ps.val = e.target.value.replace(/\D/g, ''); } }),
+          h('button.main.sm', { onclick: () => savePin(d) }, 'Set'),
+          h('button.link.sm', { onclick: () => cancelPin(d) }, 'Cancel'))
+      : h('.pinrow', null,
+          h('label.toggle', null,
+            h('input', { type: 'checkbox', checked: pinOn, onchange: () => togglePin(d) }),
+            h('span', null, 'App PIN lock')),
+          pinOn ? h('.small.soft', null, 'PIN: ' + d.pin.value) : null,
+          pinOn ? h('button.link.sm', { onclick: () => { ps.editing = true; ps.val = d.pin.value || ''; draw(); } }, 'Change') : null);
+    return h('.devrow', null,
+      h('.avatar.sm', { 'data-hue': hueOf(d) }, initials(d)),
+      h('.grow', null,
+        h('b', null, d.name || d.model),
+        d.number ? h('.small.soft', null, d.number) : null,
+        h('.small.soft', null, h('span.dot' + (d.online ? '.on' : ''), null),
+          (d.online ? 'Online' : 'Offline, last seen ' + ago(d.lastSeen)) + (Number.isInteger(d.phone.battery) ? ` · ${d.phone.battery}%` : '')),
+        d.name ? h('.small.faint', null, d.model) : null,
+        pinRow),
+      h('.row', null,
+        h('button.link', { onclick: () => startEdit(d) }, 'Edit'),
+        h('button.link.danger', { onclick: act(async () => {
+          if (!confirm(`Remove ${d.name || d.model} and permanently delete all its notifications, SMS, calls, activity and screenshots? This cannot be undone.`)) return;
+          await api('DELETE', '/api/device?device=' + d.id); toast('Phone removed and its history deleted');
+        }) }, 'Remove')));
+  };
 
   // The same row, in edit mode: name and number fields with Save / Cancel.
   const editRow = (d) => h('.devrow.editing', null,

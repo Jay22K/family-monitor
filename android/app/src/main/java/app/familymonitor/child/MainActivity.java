@@ -25,6 +25,7 @@ public final class MainActivity extends Activity {
     private static final int AUTO_PERMS = 2;
     private LinearLayout box;
     private boolean justPaired;
+    private boolean pinUnlocked;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -42,12 +43,42 @@ public final class MainActivity extends Activity {
         boolean paired = Store.get(this).isPaired();
         if (paired) {
             SyncService.start(this); // also reports permissions that were just changed
+            String pin = Store.get(this).getPin();
+            if (pin.length() > 0 && !pinUnlocked && !justPaired) {
+                box.removeAllViews();
+                drawPinEntry(pin);
+                return;
+            }
             box.removeAllViews();
             drawStatus();
         } else if (box.getChildCount() == 0 || box.getTag() == null) {
             box.removeAllViews();
             drawPairing();
         }
+    }
+
+    private void drawPinEntry(final String correctPin) {
+        box.setTag("pin");
+        box.addView(Ui.text(this, "Enter PIN to open", 22, true));
+        box.addView(Ui.text(this, "This app is locked by your parent.", 16, false));
+        final EditText pinInput = Ui.input(this, "PIN", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        final TextView message = Ui.text(this, "", 16, false);
+        box.addView(pinInput);
+        box.addView(Ui.button(this, "Unlock", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String entered = pinInput.getText().toString().trim();
+                if (entered.equals(correctPin)) {
+                    pinUnlocked = true;
+                    box.removeAllViews();
+                    drawStatus();
+                } else {
+                    message.setText("Wrong PIN. Try again.");
+                    pinInput.setText("");
+                }
+            }
+        }));
+        box.addView(message);
     }
 
     private void drawPairing() {

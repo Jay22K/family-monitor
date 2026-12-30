@@ -206,6 +206,9 @@ details ul { margin: 6px 0 0; padding: 0; list-style: none; columns: 220px; font
 .devrow.editing { align-items: stretch; }
 .editfields { display: grid; gap: 8px; }
 .editfields input { background: var(--surface); }
+.pinrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.pinrow input[type="tel"] { width: 110px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); font-size: .9rem; min-height: 0; }
+button.sm { padding: 4px 10px; font-size: .82rem; min-height: 0; }
 .faint { color: var(--faint); }
 .fields2 { display: grid; gap: 14px; }
 @media (min-width: 560px) { .fields2 { grid-template-columns: 1fr 1fr; } }

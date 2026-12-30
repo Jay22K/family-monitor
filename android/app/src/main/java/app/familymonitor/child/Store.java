@@ -78,6 +78,15 @@ final class Store extends SQLiteOpenHelper {
         prefs.edit().putLong("mark." + name, id).apply();
     }
 
+    /** The PIN the parent has set (empty if none). */
+    String getPin() {
+        return prefs.getString("pin", "");
+    }
+
+    void setPin(String pin) {
+        prefs.edit().putString("pin", pin == null ? "" : pin).apply();
+    }
+
     synchronized void enqueue(String kind, String id, JSONObject body) {
         if (!isPaired()) return;
         ContentValues v = new ContentValues();
