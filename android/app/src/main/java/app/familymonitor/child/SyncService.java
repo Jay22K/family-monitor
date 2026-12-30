@@ -1,5 +1,6 @@
 package app.familymonitor.child;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -69,6 +70,8 @@ public final class SyncService extends Service {
     private CallsAndSms callsAndSms;
     private ConnectivityManager.NetworkCallback networkCallback;
     private PowerManager.WakeLock wakeLock;
+
+    private static final int WATCHDOG_ID = 99;
 
     static void start(Context c) {
         if (!Store.get(c).isPaired()) return;
@@ -194,11 +197,30 @@ public final class SyncService extends Service {
             }
         };
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networkCallback);
+        scheduleWatchdog();
+    }
+
+    /** A repeating alarm that restarts the service if Android kills it. */
+    private void scheduleWatchdog() {
+        AlarmManager am = getSystemService(AlarmManager.class);
+        PendingIntent pi = PendingIntent.getBroadcast(this, WATCHDOG_ID,
+                new Intent(this, BootReceiver.class).setAction(Intent.ACTION_BOOT_COMPLETED),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        am.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                android.os.SystemClock.elapsedRealtime() + 15 * 60 * 1000,
+                15 * 60 * 1000, pi);
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // User swiped app from recents — restart the service immediately.
+        scheduleRestart();
     }
 
     @Override
     public void onDestroy() {
         stopped = true;
+        boolean wasPaired = Store.get(this).isPaired();
         if (running == this) running = null;
         if (networkCallback != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
         if (unlockReceiver != null) try { unregisterReceiver(unlockReceiver); } catch (RuntimeException ignored) { }
@@ -207,6 +229,19 @@ public final class SyncService extends Service {
         ListenService.turnOff();
         reconnect();
         getSystemService(NotificationManager.class).cancel(REQUEST_ID);
+        // If still paired, schedule a restart so the service comes back.
+        if (wasPaired) scheduleRestart();
+    }
+
+    /** Schedule the service to restart in 5 seconds via AlarmManager. */
+    private void scheduleRestart() {
+        if (!Store.get(this).isPaired()) return;
+        AlarmManager am = getSystemService(AlarmManager.class);
+        PendingIntent pi = PendingIntent.getBroadcast(this, WATCHDOG_ID + 1,
+                new Intent(this, BootReceiver.class).setAction(Intent.ACTION_BOOT_COMPLETED),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+        am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                android.os.SystemClock.elapsedRealtime() + 5000, pi);
     }
 
     private Notification notice() {
